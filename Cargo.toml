@@ -20,5 +20,8 @@ panic = "abort"
 strip = "symbols"
 
 # Hashing and decompression are painfully slow unoptimised, even while developing.
+# Libraries carry no debug info: it made up most of the build folder's tens of
+# gigabytes, and our own crates keep theirs for backtraces.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
