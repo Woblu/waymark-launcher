@@ -81,6 +81,32 @@ jobs:
           Copy-Item $installer[0].FullName Waymark_x64-setup.exe
           gh release upload '${{ github.ref_name }}' Waymark-Launcher_x64-setup.exe Waymark_x64-setup.exe --clobber
 
+      # The same for Linux and macOS, for the links on the site's Install page.
+      - name: Add the Linux and macOS files under names that stay the same
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLES: target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release/bundle
+        run: |
+          set -euo pipefail
+          copy() {
+            local found=( $1 )
+            if [ "${#found[@]}" -ne 1 ] || [ ! -f "${found[0]}" ]; then echo "Expected one file at $1"; exit 1; fi
+            cp "${found[0]}" "$2"
+            gh release upload '${{ github.ref_name }}' "$2" --clobber
+          }
+          # The app's name has a space in it, so only newlines split a match.
+          IFS=$'\n'
+          case '${{ matrix.target }}' in
+            aarch64-apple-darwin) copy "$BUNDLES/dmg/*.dmg" Waymark-Launcher_aarch64.dmg ;;
+            x86_64-apple-darwin) copy "$BUNDLES/dmg/*.dmg" Waymark-Launcher_x64.dmg ;;
+            *)
+              copy "$BUNDLES/appimage/*.AppImage" Waymark-Launcher_amd64.AppImage
+              copy "$BUNDLES/deb/*.deb" Waymark-Launcher_amd64.deb
+              ;;
+          esac
+
   # One file to check every download against, since the installers aren't code signed yet.
   checksums:
     needs: build
