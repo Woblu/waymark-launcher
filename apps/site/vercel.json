@@ -8,6 +8,31 @@
       "permanent": false
     },
     {
+      "source": "/download/windows",
+      "destination": "https://github.com/Woblu/waymark-launcher/releases/latest/download/Waymark-Launcher_x64-setup.exe",
+      "permanent": false
+    },
+    {
+      "source": "/download/linux",
+      "destination": "https://github.com/Woblu/waymark-launcher/releases/latest/download/Waymark-Launcher_amd64.AppImage",
+      "permanent": false
+    },
+    {
+      "source": "/download/deb",
+      "destination": "https://github.com/Woblu/waymark-launcher/releases/latest/download/Waymark-Launcher_amd64.deb",
+      "permanent": false
+    },
+    {
+      "source": "/download/mac",
+      "destination": "https://github.com/Woblu/waymark-launcher/releases/latest/download/Waymark-Launcher_aarch64.dmg",
+      "permanent": false
+    },
+    {
+      "source": "/download/mac-intel",
+      "destination": "https://github.com/Woblu/waymark-launcher/releases/latest/download/Waymark-Launcher_x64.dmg",
+      "permanent": false
+    },
+    {
       "source": "/updates/latest.json",
       "destination": "https://github.com/Woblu/waymark-launcher/releases/latest/download/latest.json",
       "permanent": false
@@ -16,14 +41,28 @@
   "headers": [
     {
       "source": "/assets/(.*)",
-      "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
     },
     {
       "source": "/(.*)",
       "headers": [
-        { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
-        { "key": "Content-Security-Policy", "value": "default-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" }
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        }
       ]
     }
   ]

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Install Waymark Launcher</title>
+    <meta name="description" content="Download Waymark Launcher for Windows, Linux or macOS, and how to install, check and remove it." />
+    <meta property="og:title" content="Waymark Launcher" />
+    <meta property="og:description" content="Download Waymark Launcher for Windows, Linux or macOS, and how to install, check and remove it." />
+    <meta property="og:url" content="https://waymark-launcher.vercel.app/install" />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://waymark-launcher.vercel.app/assets/0.6/preview.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="/assets/favicon.png" />
+    <link rel="preload" href="/assets/fonts/libre-franklin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="wrap">
+        <a class="home" href="/"><img src="/assets/logo-512.png" alt="" width="32" height="32" />Waymark Launcher</a>
+        <nav aria-label="Main">
+          <a href="/install" aria-current="page">Install</a>
+          <a href="/changelog">Changelog</a>
+          <a href="https://github.com/Woblu/waymark-launcher/issues">Report a bug</a>
+          <a href="https://github.com/Woblu/waymark-launcher">Source code</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="wrap page">
+      <h1>Install Waymark Launcher</h1>
+      <p>These links always give you the newest version. The <a href="/changelog">changelog</a> says what's in it.</p>
+      <table class="facts files">
+        <tbody>
+            <tr><th scope="row">Windows, 64-bit</th><td><a href="/download">Installer (.exe)</a></td><td>7 MB</td></tr>
+            <tr><th scope="row">Linux, 64-bit</th><td><a href="/download/linux">AppImage</a></td><td>89 MB</td></tr>
+            <tr><th scope="row">Debian and Ubuntu</th><td><a href="/download/deb">Package (.deb)</a></td><td>12 MB</td></tr>
+            <tr><th scope="row">Mac with Apple silicon</th><td><a href="/download/mac">Disk image (.dmg)</a></td><td>10 MB, not tested on a real Mac</td></tr>
+            <tr><th scope="row">Mac with an Intel chip</th><td><a href="/download/mac-intel">Disk image (.dmg)</a></td><td>11 MB, not tested on a real Mac</td></tr>
+        </tbody>
+      </table>
+      <p class="muted">Older versions are on <a href="https://github.com/Woblu/waymark-launcher/releases">GitHub</a>.</p>
+
+      <h2>Windows</h2>
+      <p>The installer isn't code-signed yet, so Windows shows &ldquo;Windows protected your PC&rdquo; the first time. Choose <strong>More info</strong>, then <strong>Run anyway</strong>. The <a href="/code-signing">code signing policy</a> explains where signing stands.</p>
+      <p>It installs for your Windows account only and doesn't ask for an administrator password.</p>
+
+      <h2>Linux</h2>
+      <p>Allow the AppImage to run, then open it:</p>
+      <pre><code>chmod +x Waymark-Launcher_amd64.AppImage
+./Waymark-Launcher_amd64.AppImage</code></pre>
+      <p>Or install the package on Debian or Ubuntu:</p>
+      <pre><code>sudo apt install ./Waymark-Launcher_amd64.deb</code></pre>
+
+      <h2>macOS</h2>
+      <p>Drag the app into Applications. It isn't signed with Apple, so macOS blocks it until you allow it in System Settings, under Privacy &amp; Security. If you try it on a Mac, please <a href="https://github.com/Woblu/waymark-launcher/issues">say how it went</a>.</p>
+
+      <h2>First start</h2>
+      <ol>
+        <li>Sign in with the Microsoft account that owns Minecraft: Java Edition.</li>
+        <li>If you used another launcher, choose <strong>Import</strong> to copy your instances over. Otherwise choose <strong>New instance</strong>, or start from a preset.</li>
+        <li>Press <strong>Play</strong>. Minecraft and the right Java version download the first time.</li>
+      </ol>
+
+      <h2>Updates</h2>
+      <p>Waymark Launcher downloads its own updates in the background and installs them when you close it, never during a game. You can turn that off in Settings, or turn on beta versions to get changes early.</p>
+
+      <h2>Check your download</h2>
+      <p>Every release has a <a href="https://github.com/Woblu/waymark-launcher/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a> with the fingerprint of each file. To get the fingerprint of the file you have:</p>
+      <h3>Windows, in PowerShell</h3>
+      <pre><code>Get-FileHash Waymark-Launcher_x64-setup.exe</code></pre>
+      <h3>Linux and macOS</h3>
+      <pre><code>shasum -a 256 Waymark-Launcher_*</code></pre>
+
+      <h2>Remove it</h2>
+      <p>On Windows, uninstall it from Settings, under Apps. Your instances stay in <code>%APPDATA%\Waymark</code> until you delete that folder. The <a href="/code-signing">code signing policy</a> says how to remove your sign-ins too.</p>
+    </main>
+
+    <div class="dusk" role="img" aria-label="Pixel art of lit stone markers crossing dark hills at dusk"></div>
+    <footer class="foot">
+      <div class="wrap">
+        <nav aria-label="More">
+          <a href="/privacy">Privacy policy</a>
+          <a href="/code-signing">Code signing policy</a>
+          <a href="https://github.com/Woblu/waymark-launcher/blob/main/LICENSE">License (GPL 3.0)</a>
+          <a href="mailto:waymarklaunchersupport@proton.me">waymarklaunchersupport@proton.me</a>
+        </nav>
+        <p>NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</p>
+      </div>
+    </footer>
+  </body>
+</html>

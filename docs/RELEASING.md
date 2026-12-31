@@ -83,7 +83,11 @@ Every release also gets a `SHA256SUMS.txt` listing every file, from the `checksu
 
 If BetaCraft has added builds or LegacyFix has a new release, run `node tools/old-versions.mjs <cache folder>` first, set the `LEGACYFIX` version at the top if it changed, and start the new builds before shipping. It rebuilds `crates/waymark-core/data/old-versions.json` and fetches one file at a time, so keep its cache folder between runs.
 
-The site's Download button needs no change for a new version. `/download` in `apps/site/vercel.json` points at `releases/latest/download/Waymark-Launcher_x64-setup.exe`, and the release workflow adds a copy of the Windows installer under that name to every release, so the button follows whichever release was published last. It also adds one as `Waymark_x64-setup.exe`, the name from before the rename, for links that are already out there. Deploy the site only when its pages change. To stop a bad release, publish a fixed one with a higher version. Deleting the release only stops new downloads.
+The site's download links need no change for a new version. The `/download` addresses in `apps/site/vercel.json` point at file names that stay the same, like `releases/latest/download/Waymark-Launcher_x64-setup.exe`. The release workflow adds copies under those names to every release, so the links follow whichever full release was published last. The Windows installer also gets a copy as `Waymark_x64-setup.exe`, the name from before the rename, for links that are already out there.
+
+The site has its own changelog page. After publishing a release, run `node tools/site-changelog.mjs`, check the file sizes on the Install page, commit, and run `vercel deploy --prod` from `apps/site`. Deploy after publishing, not before, or the site describes a version nobody can download yet.
+
+To stop a bad release, publish a fixed one with a higher version. Deleting the release only stops new downloads.
 
 ## The rename
 

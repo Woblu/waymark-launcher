@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light dark" />
     <title>Code signing policy, Waymark Launcher</title>
     <meta name="description" content="How Waymark Launcher's Windows installers are signed, who can approve a signed release, and what that signature means." />
     <link rel="icon" href="/assets/favicon.png" />
@@ -11,54 +11,56 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <main>
-      <header>
-        <h1><a href="/">Waymark Launcher</a></h1>
-        <p class="lede">Code signing policy</p>
-      </header>
+    <header class="top">
+      <div class="wrap">
+        <a class="home" href="/"><img src="/assets/logo-512.png" alt="" width="32" height="32" />Waymark Launcher</a>
+        <nav aria-label="Main">
+          <a href="/install">Install</a>
+          <a href="/changelog">Changelog</a>
+          <a href="https://github.com/Woblu/waymark-launcher/issues">Report a bug</a>
+          <a href="https://github.com/Woblu/waymark-launcher">Source code</a>
+        </nav>
+      </div>
+    </header>
 
-      <section>
-        <h2>Signing</h2>
-        <div>
-          <p>Status, November 2026: Waymark Launcher has applied to the SignPath Foundation for free code signing and is waiting for an answer. Today's installers aren't code-signed, and Windows warns about an unknown publisher. The rest of this section is the policy signed releases will follow.</p>
-          <p>Free code signing provided by <a href="https://about.signpath.io">SignPath.io</a>, certificate by <a href="https://signpath.org">SignPath Foundation</a>.</p>
-          <p>Windows installers are built by GitHub Actions from the public source in <a href="https://github.com/Woblu/waymark-launcher">Woblu/waymark-launcher</a>, and nowhere else. A signature will mean the file is the one that build made, unchanged. Each release will be approved by hand before it's signed.</p>
-          <p>Separately from that, Waymark Launcher already signs its own updates with a key of its own, and an installed copy only accepts updates signed with it.</p>
-        </div>
-      </section>
+    <main class="wrap page">
+      <h1>Code signing policy</h1>
+      <p>Who can sign a release of Waymark Launcher, and what a signature will mean.</p>
 
-      <section>
-        <h2>Team</h2>
-        <div>
-          <table>
-            <tbody>
-              <tr><th scope="row">Committers and reviewers</th><td><a href="https://github.com/Woblu">Woblu</a></td></tr>
-              <tr><th scope="row">Approvers</th><td><a href="https://github.com/Woblu">Woblu</a></td></tr>
-            </tbody>
-          </table>
-          <p>Committers can change the source. Every change from anyone else, such as a pull request, is reviewed by a committer before it's merged. Approvers decide whether a release gets signed.</p>
-        </div>
-      </section>
+      <h2>Signing</h2>
+      <p>Status, November 2026: Waymark Launcher has applied to the SignPath Foundation for free code signing and is waiting for an answer. Today's installers aren't code-signed, and Windows warns about an unknown publisher. The rest of this section is the policy signed releases will follow.</p>
+      <p>Free code signing provided by <a href="https://about.signpath.io">SignPath.io</a>, certificate by <a href="https://signpath.org">SignPath Foundation</a>.</p>
+      <p>Windows installers are built by GitHub Actions from the public source in <a href="https://github.com/Woblu/waymark-launcher">Woblu/waymark-launcher</a>, and nowhere else. A signature will mean the file is the one that build made, unchanged. Each release will be approved by hand before it's signed.</p>
+      <p>Separately from that, Waymark Launcher already signs its own updates with a key of its own, and an installed copy only accepts updates signed with it.</p>
 
-      <section>
-        <h2>Privacy</h2>
-        <div>
-          <p>Waymark Launcher connects to Minecraft's services and the mod stores to do what you ask, and checks for its own updates, which you can turn off. The <a href="/privacy">privacy policy</a> lists every service it talks to, what each one sees, and the policies of those services.</p>
-        </div>
-      </section>
+      <h2>Team</h2>
+      <table class="facts">
+        <tbody>
+          <tr><th scope="row">Committers and reviewers</th><td><a href="https://github.com/Woblu">Woblu</a></td></tr>
+          <tr><th scope="row">Approvers</th><td><a href="https://github.com/Woblu">Woblu</a></td></tr>
+        </tbody>
+      </table>
+      <p>Committers can change the source. Every change from anyone else, such as a pull request, is reviewed by a committer before it's merged. Approvers decide whether a release gets signed.</p>
 
-      <section>
-        <h2>Installing and removing</h2>
-        <div>
-          <p>The installer puts Waymark Launcher in <code>%LOCALAPPDATA%\Waymark Launcher</code>, adds it to the Start menu and to Apps in Windows Settings, and installs Microsoft's WebView2 runtime if Windows doesn't have it. It changes no other system settings.</p>
-          <p>Remove Waymark Launcher from Windows Settings, under Apps. Your instances and settings stay in <code>%APPDATA%\Waymark</code> until you delete that folder. To remove your sign-ins too, sign out of each account in Waymark Launcher before uninstalling, or delete the entries ending in <code>app.waymark.launcher</code> under Windows Credentials in Credential Manager.</p>
-        </div>
-      </section>
+      <h2>Privacy</h2>
+      <p>Waymark Launcher connects to Minecraft's services and the mod stores to do what you ask, and checks for its own updates, which you can turn off. The <a href="/privacy">privacy policy</a> lists every service it talks to, what each one sees, and the policies of those services.</p>
+
+      <h2>Installing and removing</h2>
+      <p>The installer puts Waymark Launcher in <code>%LOCALAPPDATA%\Waymark Launcher</code>, adds it to the Start menu and to Apps in Windows Settings, and installs Microsoft's WebView2 runtime if Windows doesn't have it. It changes no other system settings.</p>
+      <p>Remove Waymark Launcher from Windows Settings, under Apps. Your instances and settings stay in <code>%APPDATA%\Waymark</code> until you delete that folder. To remove your sign-ins too, sign out of each account in Waymark Launcher before uninstalling, or delete the entries ending in <code>app.waymark.launcher</code> under Windows Credentials in Credential Manager.</p>
     </main>
 
-    <footer>
-      <p><a href="/">Home</a> · <a href="/privacy">Privacy</a></p>
-      <p>NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</p>
+    <div class="dusk" role="img" aria-label="Pixel art of lit stone markers crossing dark hills at dusk"></div>
+    <footer class="foot">
+      <div class="wrap">
+        <nav aria-label="More">
+          <a href="/privacy">Privacy policy</a>
+          <a href="/code-signing">Code signing policy</a>
+          <a href="https://github.com/Woblu/waymark-launcher/blob/main/LICENSE">License (GPL 3.0)</a>
+          <a href="mailto:waymarklaunchersupport@proton.me">waymarklaunchersupport@proton.me</a>
+        </nav>
+        <p>NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</p>
+      </div>
     </footer>
   </body>
 </html>
