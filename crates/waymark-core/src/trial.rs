@@ -5,7 +5,6 @@
 //! Mods are links into the store, so changing the set takes no time or disk space.
 
 use std::future::Future;
-use std::time::Duration;
 
 use crate::error::Result;
 use crate::lock::Lockfile;
@@ -21,6 +20,7 @@ pub(crate) enum Outcome {
     },
     /// Closed with no crash report or loader error. On a hidden desktop that is as
     /// likely the graphics or sound driver as a mod.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Unexplained,
     OutOfTime,
     Cancelled,
@@ -31,9 +31,6 @@ pub(crate) enum Outcome {
 pub(crate) trait Starts: Send {
     fn start(&mut self, lock: &Lockfile) -> impl Future<Output = Result<Outcome>> + Send;
 }
-
-/// How long one start may take. Big packs need minutes, more so at low priority.
-pub(crate) const LIMIT: Duration = Duration::from_secs(420);
 
 #[cfg(windows)]
 pub(crate) use hidden::Trial;
@@ -51,7 +48,7 @@ mod hidden {
     use tokio::sync::Notify;
     use walkdir::WalkDir;
 
-    use super::{LIMIT, Outcome, Starts};
+    use super::{Outcome, Starts};
     use crate::Core;
     use crate::auth::Session;
     use crate::content::{ContentKind, remove_if_there};
@@ -64,6 +61,9 @@ mod hidden {
     use crate::paths::TRIAL;
     use crate::store::{Placement, Store};
     use crate::waymarks::{TRACKED_FILES, is_linked};
+
+    /// How long one start may take. Big packs need minutes, more so at low priority.
+    const LIMIT: Duration = Duration::from_secs(420);
 
     const LOG: &str = "start.log";
     /// Lines that mean it's over. Loaders often show these in an error window and

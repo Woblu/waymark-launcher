@@ -325,7 +325,7 @@ impl Trail {
 
     /// Whether two waymarks have the same Minecraft, loader and pack version, so what
     /// differs between them is only files.
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     pub(crate) fn same_ground(&self, one: &str, other: &str) -> Result<bool> {
         let (one, other) = (self.snapshot(one)?, self.snapshot(other)?);
         Ok(match (&one.platform, &other.platform) {
