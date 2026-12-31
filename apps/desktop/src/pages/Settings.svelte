@@ -405,6 +405,13 @@
           </div>
         </div>
         <div class="form-row">
+          <span class="form-label">Worlds</span>
+          <div>
+            <label class="check"><input type="checkbox" bind:checked={settings.backUpWorlds} onchange={save} /> Back up worlds when mods change</label>
+            <p class="form-hint">The first time you play with different mods, your latest worlds are backed up. The last 3 backups of each are kept.</p>
+          </div>
+        </div>
+        <div class="form-row">
           <label for="delay">Hold back new releases</label>
           <div>
             <select id="delay" class="field short" bind:value={settings.releaseDelayHours} onchange={save}>
@@ -432,7 +439,7 @@
       <div class="group">
         {#each deleted as item (item.id)}
           <div class="account">
-            <span class="who">{item.name}<span class="faint detail">{item.kind === 'world' ? `World from ${item.instance}` : item.kind === 'screenshot' ? `Screenshot from ${item.instance}` : 'Instance'}, deleted {timeAgo(item.at)}</span></span>
+            <span class="who">{item.name}<span class="faint detail">{item.kind === 'world' ? `World from ${item.instance}` : item.kind === 'backup' ? `World backup from ${item.instance}` : item.kind === 'screenshot' ? `Screenshot from ${item.instance}` : 'Instance'}, deleted {timeAgo(item.at)}</span></span>
             <button class="btn" onclick={() => restore(item)}>Restore</button>
             <button class="btn danger" onclick={() => (erasing = item)}>Delete now</button>
           </div>
@@ -486,7 +493,9 @@
         ? "This instance and its worlds will be deleted for good. This can't be undone."
         : item.kind === 'world'
           ? "This world will be deleted for good. This can't be undone."
-          : "This screenshot will be deleted for good. This can't be undone."}
+          : item.kind === 'backup'
+            ? "This backup will be deleted for good. This can't be undone."
+            : "This screenshot will be deleted for good. This can't be undone."}
     </p>
     <div class="buttons">
       <span class="spacer"></span>

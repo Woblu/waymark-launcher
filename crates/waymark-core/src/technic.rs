@@ -388,7 +388,14 @@ fn entry_named<R: Read + Seek>(archive: &zip::ZipArchive<R>, name: &str) -> Opti
 fn entry_text<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, name: &str) -> Option<String> {
     let name = entry_named(archive, name)?;
     let mut bytes = Vec::new();
-    archive.by_name(&name).ok()?.read_to_end(&mut bytes).ok()?;
+    // Far more than any of these hold, so a small zip can't unpack to fill memory.
+    const MAX_ENTRY_BYTES: u64 = 16 << 20;
+    archive
+        .by_name(&name)
+        .ok()?
+        .take(MAX_ENTRY_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 

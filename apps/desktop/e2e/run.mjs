@@ -5,7 +5,8 @@
 //   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 //   start the debug app with the dev server running, then: node e2e/run.mjs
 //
-// Set E2E_SHOTS to a folder to save screenshots along the way.
+// Set E2E_SHOTS to a folder to save screenshots along the way. Set E2E_NO_GAME
+// to leave out everything that starts the game, which needs a signed-in account.
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -14,6 +15,7 @@ import { gzipSync } from 'node:zlib';
 
 const HOME = process.env.WAYMARK_HOME;
 const SHOTS = process.env.E2E_SHOTS;
+const GAME = !process.env.E2E_NO_GAME;
 const PORT = 9222;
 const VERSION = '1.21.4';
 
@@ -144,12 +146,29 @@ const backToInstance = async () => {
   await waitFor('the instance', `!!document.querySelector('.names h1')`);
 };
 // Instance settings has no tab. It opens from the More actions menu.
-const instanceSettings = async () => {
+const instanceSettings = async (section = 'general') => {
   await run(`document.querySelector('[aria-label="More actions"]').click()`);
   await waitFor('the menu', `!!document.querySelector('[role="menu"]')`);
   await run(`[...document.querySelectorAll('[role="menu"] button')].find((b) => b.innerText.trim() === 'Settings').click()`);
   await waitFor('the instance settings', `!!document.querySelector('#instance-name')`);
+  if (section !== 'general') await pickSection(section);
 };
+const pickSection = async (section) => {
+  await waitFor(`the ${section} section`, `!!document.querySelector('[data-section=${text(section)}]')`);
+  await run(`document.querySelector('[data-section=${text(section)}]').click()`);
+  await sleep(150);
+};
+const settings = async (section) => {
+  await nav('Settings');
+  await pickSection(section);
+};
+/** Shows only one Minecraft version's builds, which newer ones push off the first page. */
+const versionsFor = async (minecraft) => {
+  await waitFor(`${minecraft} in the version filter`, `[...document.querySelectorAll('.project select option')].some((o) => o.value === ${text(minecraft)})`, 20000);
+  await run(`[...document.querySelectorAll('.project select')].find((s) => [...s.options].some((o) => o.value === ${text(minecraft)})).id = 'e2e-minecraft'`);
+  await setValue('#e2e-minecraft', minecraft);
+};
+const theme = (name) => run(`[...document.querySelectorAll('.swatch')].find((s) => s.innerText.trim() === ${text(name)}).click()`);
 const listed = (name) => `[...document.querySelectorAll('.grid .name, .names h1')].some((n) => n.innerText === ${text(name)})`;
 const lockText = (id) => readFileSync(join(HOME, 'instances', id, 'waymark.lock'), 'utf8');
 
@@ -200,8 +219,7 @@ await step('opens on the empty library', async () => {
 });
 
 await step('keeps the window open during play for this test', async () => {
-  await nav('Settings');
-  await waitFor('the settings page', `!!document.querySelector('#delay')`);
+  await settings('game');
   await run(`[...document.querySelectorAll('label')].find((l) => l.innerText.includes('Close the window')).querySelector('input').click()`);
   await sleep(300);
   expect(readFileSync(join(HOME, 'settings.toml'), 'utf8').includes('closeWhilePlaying = false'), 'the setting did not save');
@@ -301,6 +319,7 @@ await step('sets a named waymark and goes back to an earlier one', async () => {
 });
 
 await step('launches the game, shows its log and stops it', async () => {
+  if (!GAME) return;
   await click('Logs');
   await click('Play');
   // A first launch downloads the game, its assets and Java, about 600 MB, so a
@@ -447,6 +466,7 @@ await step('adds a specific version from a mod page', async () => {
   await run(`[...document.querySelectorAll('li')].find((li) => li.querySelector('.title')?.innerText === 'Mod Menu').querySelector('.open').click()`);
   await waitFor('the page', `!!document.querySelector('.project .tabs')`, 20000);
   await tab('Versions');
+  await versionsFor(VERSION);
   await waitFor('versions for this instance', `document.querySelectorAll('.project .action .btn').length > 1`, 20000);
   const older = `[...document.querySelectorAll('.project .row')].filter((row) => row.querySelector('.action .btn'))[1]`;
   const file = await run(`${older}.querySelector('.name .faint').textContent`);
@@ -620,6 +640,28 @@ await step('shows worlds, pings a server and restores a deleted world', async ()
   await waitFor('the backup', hasText('Backed up River Base'), 15000);
   expect(readdirSync(join(HOME, 'instances', ID, 'game', 'backups')).length === 1, 'no backup on disk');
 
+  // Something ruins the world, and the backup puts it back.
+  const region = join(world, 'region', 'r.0.0.mca');
+  mkdirSync(join(world, 'region'), { recursive: true });
+  writeFileSync(region, 'ruined');
+  await click('Backups');
+  await waitFor('the list of backups', `document.querySelectorAll('[role="dialog"] li').length === 1`);
+  await shot('23-backups');
+  await click('Restore');
+  await waitFor('the restore', hasText('The world it replaced is in Recently deleted'), 15000);
+  expect(!existsSync(region), 'the ruined file is still in the world');
+  expect(existsSync(join(world, 'level.dat')), 'the world was not put back');
+  await waitFor('one world on the list', `document.querySelectorAll('.world').length === 1`);
+  await click('Backups');
+  await run(`document.querySelector('[aria-label="Delete this backup"]').click()`);
+  await waitFor('the backup to go', `!e2e.button('Backups')`);
+  await clickNewestUndo();
+  await waitFor('the backup to come back', `!!e2e.button('Backups')`);
+
+  if (!GAME) {
+    server.close();
+    return;
+  }
   // A brand-new instance opens the game's accessibility screen, which holds a join back until dismissed.
   writeFileSync(join(HOME, 'instances', ID, 'game', 'options.txt'), 'onboardAccessibility:false\n');
   await run(`document.querySelector('.server .play').click()`);
@@ -707,6 +749,7 @@ await step('reviews updates with a changelog and switches a version', async () =
   await run(`[...document.querySelectorAll('li')].find((li) => li.querySelector('.title')?.innerText === 'Mod Menu').querySelector('.open').click()`);
   await waitFor('the page', `!!document.querySelector('.project .tabs')`, 20000);
   await tab('Versions');
+  await versionsFor(VERSION);
   await waitFor('versions', `document.querySelectorAll('.project .action .btn').length > 2`, 20000);
   const nth = (n) => `[...document.querySelectorAll('.project .row')].filter((row) => row.querySelector('.action .btn'))[${n}]`;
   const older = await run(`${nth(2)}.querySelector('.name .faint').textContent`);
@@ -730,12 +773,12 @@ await step('reviews updates with a changelog and switches a version', async () =
   await run(`[...document.querySelectorAll('li')].find((li) => li.querySelector('.title')?.innerText === 'Mod Menu').querySelector('.open').click()`);
   await waitFor('the page', `!!document.querySelector('.project .tabs')`, 20000);
   await tab('Versions');
+  await versionsFor(VERSION);
   await waitFor('Switch buttons', `[...document.querySelectorAll('.project .action .btn')].filter((b) => b.textContent === 'Switch').length > 1`, 20000);
   await run(`[...document.querySelectorAll('.project .row')].filter((r) => r.querySelector('.action .btn')?.textContent === 'Switch').at(-1).querySelector('.action .btn').click()`);
   await sleep(2500);
   await run(`document.querySelector('header .back').click()`);
-  await click('Settings');
-  await waitFor('the settings', `!!document.querySelector('#delay')`);
+  await settings('updates');
   await setValue('#delay', '0');
   await sleep(300);
   await backToInstance();
@@ -795,6 +838,12 @@ await step('copies an instance, files it in a folder and exports it', async () =
 });
 
 await step('reads past logs and saves launch settings', async () => {
+  if (!GAME) {
+    // What playing would have left behind.
+    writeFileSync(join(HOME, 'instances', ID, 'game', 'options.txt'), 'version:4189\nfov:0.0\nguiScale:3\nrenderDistance:12\nsoundCategory_master:0.5\nkey_key.jump:key.keyboard.space\n');
+    mkdirSync(join(HOME, 'instances', ID, 'game', 'logs'), { recursive: true });
+    writeFileSync(join(HOME, 'instances', ID, 'game', 'logs', 'latest.log'), '[12:00:00] [main/INFO]: Setting user: Player\n');
+  }
   await run(`location.reload()`);
   await sleep(1500);
   await run(HELPERS);
@@ -810,6 +859,7 @@ await step('reads past logs and saves launch settings', async () => {
   await instanceSettings();
   await setValue('[aria-label="Window width"]', '1280');
   await setValue('[aria-label="Window height"]', '720');
+  await pickSection('launching');
   await run(`(() => { const a = document.querySelector('#env'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(a, 'WAYMARK_TEST=yes'); a.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await setValue('#pre-launch', 'echo before');
   await click('Save');
@@ -838,22 +888,23 @@ await step('changes theme, shows screenshots and browses Feed The Beast', async 
   await clickNewestUndo();
   await waitFor('it to come back', `!!document.querySelector('.picture')`);
 
-  await nav('Settings');
-  await waitFor('the theme setting', `!!document.querySelector('#theme')`);
-  await setValue('#theme', 'light');
+  await settings('appearance');
+  await theme('Light');
   await waitFor('the light theme', `document.documentElement.dataset.theme === 'light'`);
   await sleep(300);
   await shot('32-light-settings');
   await nav('Library');
   await sleep(400);
   await shot('33-light-library');
-  await nav('Settings');
-  await waitFor('the theme setting', `!!document.querySelector('#theme')`);
-  await run(`document.querySelector('#theme').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))`);
+  await settings('updates');
+  await run(`document.querySelector('#delay').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))`);
   await waitFor('our own list', `!!document.querySelector('.dropdown')`);
   await shot('33-dropdown');
-  await run(`[...document.querySelectorAll('.dropdown button')].find((b) => b.innerText.trim() === 'Ember').click()`);
-  await waitFor('a built-in theme', `document.documentElement.style.getPropertyValue('--bg') === '#140c0e' && !document.querySelector('.dropdown')`);
+  await run(`[...document.querySelectorAll('.dropdown button')].find((b) => b.innerText.trim() === '2 days').click()`);
+  await waitFor('the list to close', `!document.querySelector('.dropdown')`);
+  await pickSection('appearance');
+  await theme('Ember');
+  await waitFor('a built-in theme', `document.documentElement.style.getPropertyValue('--bg') === '#140c0e'`);
   await click('New theme');
   await waitFor('the theme editor', `!!document.querySelector('#theme-name')`);
   await setValue('#theme-name', 'Test Theme');
@@ -953,7 +1004,7 @@ await step('builds a server and stops at the EULA', async () => {
 });
 
 await step('shows the interface in another language', async () => {
-  await nav('Settings');
+  await settings('appearance');
   await waitFor('the language setting', `!!document.querySelector('#language')`);
   await run(`localStorage.setItem('waymark.language', 'de'); location.reload()`);
   await sleep(1800);
@@ -995,7 +1046,7 @@ await step('groups and tags mods', async () => {
 });
 
 await step('shares a folder between instances', async () => {
-  await instanceSettings();
+  await instanceSettings('game');
   await waitFor('the form', hasText('Shared folders'));
   await run(`[...document.querySelectorAll('label')].find((l) => l.innerText.trim() === 'Resource packs').querySelector('input').click()`);
   await sleep(600);
@@ -1053,7 +1104,7 @@ await step('copies settings from another instance', async () => {
   const source = await run(`[...document.querySelectorAll('.grid .name')].find((n) => !n.innerText.includes('E2E'))?.innerText`);
   if (!source) return;
   await openInstance('E2E Renamed');
-  await instanceSettings();
+  await instanceSettings('game');
   await waitFor('the copy control', `!!document.querySelector('#copy-from')`);
   await setValue('#copy-from', await run(`document.querySelector('#copy-from').options[1].value`));
   await click('Copy');
@@ -1153,7 +1204,7 @@ await step('keeps mods and shaders out of Vanilla instances', async () => {
 
 await step('adds starter mods to new instances on their version', async () => {
   const hit = (title) => `[...document.querySelectorAll('.hits li')].find((li) => li.querySelector('.title')?.innerText === ${text(title)})`;
-  await nav('Settings');
+  await settings('instances');
   await click('Edit starter mods');
   await waitFor('the version list', `document.querySelector('#starter-version')?.options.length > 3`);
   await setValue('#starter-version', VERSION);
@@ -1178,6 +1229,7 @@ await step('adds starter mods to new instances on their version', async () => {
   await shot('37-starter-mods');
   await click('Done');
   await waitFor('the lists in Settings', hasText('Every version (1)') + ' && ' + hasText(`${VERSION} (2)`));
+  await sleep(400);
   const saved = readFileSync(join(HOME, 'settings.toml'), 'utf8');
   expect(saved.includes('Mod Menu') && saved.includes('Sodium') && saved.includes(pack), 'the lists did not save');
 
@@ -1214,14 +1266,14 @@ await step('adds starter mods to new instances on their version', async () => {
 });
 
 await step('saves global settings', async () => {
-  await nav('Settings');
-  await waitFor('the settings page', `!!document.querySelector('#delay')`);
+  await settings('updates');
   await setValue('#delay', '168');
   await sleep(400);
   await shot('11-settings');
   await nav('Library');
-  await nav('Settings');
+  await settings('updates');
   await waitFor('the saved value', `document.querySelector('#delay')?.value === '168'`);
+  await pickSection('game');
 
   // No game is running here, so switching presence on sends Discord nothing.
   const presence = `[...document.querySelectorAll('label')].find((l) => l.innerText.includes('Discord profile'))?.querySelector('input')`;
@@ -1237,7 +1289,7 @@ await step('saves global settings', async () => {
 
 await step('shares game settings between instances', async () => {
   const sharing = `[...document.querySelectorAll('label')].find((l) => l.innerText.includes('Share game settings'))?.querySelector('input')`;
-  await nav('Settings');
+  await settings('shared');
   await waitFor('the sharing switch', `!!${sharing}`);
   await run(`${sharing}.click()`);
   await waitFor('where the shared set started', hasText('Started from'), 20000);
@@ -1252,23 +1304,25 @@ await step('shares game settings between instances', async () => {
   expect(/fov = false/.test(readFileSync(join(HOME, 'settings.toml'), 'utf8')), 'keeping fov apart did not save');
   await click('Done');
 
-  // A launch gives a never-played instance the shared set before the game writes its own file.
-  const vanillaOptions = join(HOME, 'instances', 'e2e-vanilla', 'game', 'options.txt');
-  expect(!existsSync(vanillaOptions), 'the Vanilla instance already has settings');
-  await openInstance('E2E Vanilla');
-  await click('Play');
-  const deadline = Date.now() + 120000;
-  while (!existsSync(vanillaOptions) && Date.now() < deadline) await sleep(100);
-  const given = existsSync(vanillaOptions) ? readFileSync(vanillaOptions, 'utf8') : '';
-  expect(/^version:\d+/.test(given) && /\nkey_key\.\w+:key\./.test(given), `the launch did not share settings: ${given.slice(0, 120)}`);
-  // A first launch downloads the game, its assets and Java, about 600 MB, so a
-  // slow connection needs far longer than starting the game itself.
-  await waitFor('the game to start', `document.querySelector('footer .running') !== null`, 900000);
-  await click('Stop');
-  await waitFor('the game to stop', `document.querySelector('footer .running') === null`, 20000);
+  if (GAME) {
+    // A launch gives a never-played instance the shared set before the game writes its own file.
+    const vanillaOptions = join(HOME, 'instances', 'e2e-vanilla', 'game', 'options.txt');
+    expect(!existsSync(vanillaOptions), 'the Vanilla instance already has settings');
+    await openInstance('E2E Vanilla');
+    await click('Play');
+    const deadline = Date.now() + 120000;
+    while (!existsSync(vanillaOptions) && Date.now() < deadline) await sleep(100);
+    const given = existsSync(vanillaOptions) ? readFileSync(vanillaOptions, 'utf8') : '';
+    expect(/^version:\d+/.test(given) && /\nkey_key\.\w+:key\./.test(given), `the launch did not share settings: ${given.slice(0, 120)}`);
+    // A first launch downloads the game, its assets and Java, about 600 MB, so a
+    // slow connection needs far longer than starting the game itself.
+    await waitFor('the game to start', `document.querySelector('footer .running') !== null`, 900000);
+    await click('Stop');
+    await waitFor('the game to stop', `document.querySelector('footer .running') === null`, 20000);
+  }
 
   await openInstance('E2E Renamed');
-  await instanceSettings();
+  await instanceSettings('game');
   const keep = `[...document.querySelectorAll('label')].find((l) => l.innerText.includes("Keep this instance's own game settings"))?.querySelector('input')`;
   await waitFor('the keep-its-own switch', `!!${keep}`);
   await run(`${keep}.click()`);
@@ -1280,7 +1334,7 @@ await step('shares game settings between instances', async () => {
   await sleep(500);
   expect(!/keepsOwnSettings/.test(readFileSync(join(HOME, 'instances', ID, 'instance.toml'), 'utf8')), 'turning it back off did not save');
 
-  await nav('Settings');
+  await settings('shared');
   await waitFor('the sharing switch', `!!${sharing}`);
   await run(`${sharing}.click()`);
   await sleep(400);
@@ -1343,7 +1397,7 @@ await step('deletes an instance and brings it back', async () => {
   await nav('Library');
   await waitFor('the instance in the library', listed('E2E Renamed'));
   await openInstance('E2E Renamed');
-  await instanceSettings();
+  await instanceSettings('delete');
   await click('Delete');
   await click('Delete E2E Renamed');
   const named = listed('E2E Renamed');
@@ -1355,11 +1409,11 @@ await step('deletes an instance and brings it back', async () => {
   expect(existsSync(join(HOME, 'instances', ID, 'waymark.lock')), 'Undo did not restore the instance');
 
   await openInstance('E2E Renamed');
-  await instanceSettings();
+  await instanceSettings('delete');
   await click('Delete');
   await click('Delete E2E Renamed');
   await waitFor('it to disappear again', `!${named}`);
-  await nav('Settings');
+  await settings('storage');
   await waitFor('the deleted list', hasText('Recently deleted'));
   await shot('25-recently-deleted');
   await click('Restore');

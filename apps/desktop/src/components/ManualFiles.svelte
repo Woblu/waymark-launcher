@@ -27,7 +27,7 @@
     The authors of these mods only allow downloads from CurseForge. Open each page and download the file. Waymark Launcher watches your Downloads folder and installs them as they arrive.
   </p>
   <ul>
-    {#each files as file (file.file)}
+    {#each files as file}
       <li>
         <div class="text">
           <span class="truncate">{file.name}</span>

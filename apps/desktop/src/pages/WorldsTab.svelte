@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { ChevronDown, ChevronRight, Compass, Pencil, Play, Plus, Search, Trash2, X } from '@lucide/svelte';
+  import { ChevronDown, ChevronRight, Compass, History, Pencil, Play, Plus, Search, Trash2, X } from '@lucide/svelte';
   import { api, iconUrl, localImage, openFolder } from '../lib/api';
-  import type { LockedMod, SavedServer, ServerStatus, World } from '../lib/api';
+  import type { LockedMod, SavedServer, ServerStatus, World, WorldBackup } from '../lib/api';
+  import WorldBackups from '../components/WorldBackups.svelte';
   import { bytes, timeAgo } from '../lib/format';
   import { app } from '../lib/state.svelte';
 
@@ -21,6 +22,8 @@
   let editing = $state<number | 'new' | null>(null);
   let name = $state('');
   let address = $state('');
+  let backups = $state<WorldBackup[]>([]);
+  let showBackups = $state(false);
 
   const matching = $derived.by(() => {
     const text = query.trim().toLowerCase();
@@ -40,6 +43,11 @@
     for (const server of servers) ask(server.address);
   }
 
+  // On their own, because a folder full of large backups takes a moment to read.
+  async function loadBackups() {
+    backups = await api.worldBackups(id).catch(() => []);
+  }
+
   async function ask(target: string) {
     const status = await api.serverStatus(target).catch(() => null);
     if (status) statuses[target] = status;
@@ -48,6 +56,7 @@
   $effect(() => {
     app.contentTick;
     load();
+    loadBackups();
   });
 
   async function toggleWorld(world: World) {
@@ -55,11 +64,12 @@
     if (open) packs = await api.dataPacks(id, open).catch(() => []);
   }
 
-  async function setPack(pack: LockedMod, enabled: boolean) {
+  async function setPack(pack: LockedMod, box: HTMLInputElement) {
     try {
-      await api.setContentEnabled(id, 'datapack', pack.hash, enabled, pack.group);
+      await api.setContentEnabled(id, 'datapack', pack.hash, box.checked, pack.group);
       packs = await api.dataPacks(id, pack.group!);
     } catch (error) {
+      box.checked = pack.enabled;
       app.fail(error);
     }
   }
@@ -87,6 +97,7 @@
     try {
       const folder = await api.backUpWorld(id, world.folder);
       app.toast('good', `Backed up ${world.name}`, undefined, { label: 'Open folder', run: () => openFolder(folder) });
+      loadBackups();
     } catch (error) {
       app.fail(error, 'Could not back up that world');
     }
@@ -113,6 +124,9 @@
   async function removeServer(server: SavedServer) {
     try {
       servers = await api.removeServer(id, server.index);
+      // Servers go by their place in the list, which just moved up for the ones below.
+      if (editing === server.index) editing = null;
+      else if (typeof editing === 'number' && editing > server.index) editing--;
     } catch (error) {
       app.fail(error, 'Could not remove that server');
     }
@@ -135,6 +149,7 @@
       <h2>Worlds</h2>
       {#if worlds.length > 6}<label class="search-box"><Search size={16} /><input class="field" placeholder="Search {worlds.length} worlds" aria-label="Search worlds" bind:value={query} /></label>{/if}
       <span class="spacer"></span>
+      {#if backups.length}<button class="btn" onclick={() => (showBackups = true)}><History size={16} /> Backups</button>{/if}
       <button class="btn" onclick={() => app.go('discover', id, 'datapack')}><Compass size={16} /> Browse data packs</button>
     </div>
 
@@ -166,7 +181,7 @@
             <div class="packs">
               {#each packs as pack (pack.hash)}
                 <div class="pack" class:off={!pack.enabled}>
-                  <input type="checkbox" checked={pack.enabled} aria-label="{pack.name} enabled" onchange={(event) => setPack(pack, event.currentTarget.checked)} />
+                  <input type="checkbox" checked={pack.enabled} aria-label="{pack.name} enabled" onchange={(event) => setPack(pack, event.currentTarget)} />
                   <span class="small-icon">{#if iconUrl(pack.icon)}<img src={iconUrl(pack.icon)} alt="" loading="lazy" />{:else}{pack.name.charAt(0).toUpperCase()}{/if}</span>
                   <button class="truncate pack-name" onclick={() => app.openMod(id, pack)}>{pack.name}</button>
                   <span class="faint tabular">{pack.size ? bytes(pack.size) : 'Folder'}</span>
@@ -229,6 +244,10 @@
     </ul>
   </section>
 </div>
+
+{#if showBackups}
+  <WorldBackups {id} {backups} {running} onclose={() => (showBackups = false)} />
+{/if}
 
 <style>
   .tab { height: 100%; overflow-y: auto; padding: 16px var(--gutter) var(--gutter); }

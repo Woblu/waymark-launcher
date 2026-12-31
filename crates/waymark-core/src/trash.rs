@@ -23,6 +23,8 @@ pub enum TrashKind {
     Instance,
     World,
     Screenshot,
+    /// A world's backup, not the world.
+    Backup,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,14 +110,14 @@ impl Core {
                     self.save_instance(&instance)?;
                 }
             }
-            TrashKind::World | TrashKind::Screenshot => {
+            TrashKind::World | TrashKind::Screenshot | TrashKind::Backup => {
                 self.instance(&item.instance).map_err(|_| {
                     Error::Other(format!("the instance {} no longer exists", item.instance))
                 })?;
-                let folder = if item.kind == TrashKind::World {
-                    "saves"
-                } else {
-                    "screenshots"
+                let folder = match item.kind {
+                    TrashKind::World => "saves",
+                    TrashKind::Backup => "backups",
+                    _ => "screenshots",
                 };
                 let parent = self.paths.game(&item.instance).join(folder);
                 fs::create_dir_all(&parent)?;

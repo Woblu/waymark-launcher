@@ -47,6 +47,12 @@ pub enum Event {
         played_secs: u64,
         crash: Option<CrashReport>,
     },
+    /// A world couldn't be backed up before playing. The game starts anyway.
+    BackupFailed {
+        instance: String,
+        world: String,
+        message: String,
+    },
     ServerStopped {
         instance: String,
     },

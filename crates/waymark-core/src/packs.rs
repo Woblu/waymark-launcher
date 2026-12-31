@@ -17,7 +17,7 @@ use walkdir::WalkDir;
 
 use crate::Core;
 use crate::atlauncher;
-use crate::content::{ContentKind, ContentSource, side_from};
+use crate::content::{ContentKind, ContentSource, remove_if_there, side_from};
 use crate::curseforge;
 use crate::error::{Error, Result};
 use crate::event::Task;
@@ -149,6 +149,22 @@ pub struct ManualFile {
     pub project: u64,
     #[serde(default)]
     pub file_id: u64,
+    #[serde(default = "mod_by_default")]
+    pub kind: ContentKind,
+}
+
+fn mod_by_default() -> ContentKind {
+    ContentKind::Mod
+}
+
+/// Where a pack's file belongs in the game folder. A world's data packs aren't
+/// something a pack can name, so those stay with the mods that load them.
+fn pack_folder(kind: ContentKind) -> &'static str {
+    match kind {
+        ContentKind::ResourcePack => "resourcepacks",
+        ContentKind::Shader => "shaderpacks",
+        _ => "mods",
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -208,6 +224,9 @@ pub struct PackUpdateReport {
     pub stayed_removed: Vec<String>,
     pub minecraft_changed: bool,
     pub manual: Vec<ManualFile>,
+    /// Program files this version carries that the last one didn't.
+    /// See `unverified_code`.
+    pub unverified: Vec<String>,
 }
 
 struct TreeFile {
@@ -243,6 +262,21 @@ fn project_key(source: &Source) -> Option<String> {
         Source::CurseForge { project, .. } => Some(format!("curseforge:{project}")),
         Source::Manual => None,
     }
+}
+
+/// Files by identity. A project can have two files in one pack, like a mod and its
+/// add-on, so any after the first go by their path instead.
+fn keyed(files: &[TreeFile]) -> BTreeMap<String, &TreeFile> {
+    let mut keyed = BTreeMap::new();
+    for file in files {
+        let key = file.key();
+        if keyed.contains_key(&key) {
+            keyed.insert(file.path.clone(), file);
+        } else {
+            keyed.insert(key, file);
+        }
+    }
+    keyed
 }
 
 /// What to do with each file in a merge, decided from hashes alone.
@@ -468,7 +502,7 @@ impl Core {
         let result = self
             .install_from_archive(&path, Some(origin), icon, task)
             .await;
-        let _ = fs::remove_file(&path);
+        discard_download(&path);
         result
     }
 
@@ -481,7 +515,13 @@ impl Core {
         minecraft: Option<&str>,
         wanted: Option<&str>,
     ) -> Result<(std::path::PathBuf, PackOrigin, Option<String>)> {
-        let staged = self.paths.cache().join("downloads");
+        // Its own folder, so two downloads of one name can't meet. The file inside
+        // has to keep its name, which says what kind of pack it is.
+        let staged = self
+            .paths
+            .cache()
+            .join("staging")
+            .join(uuid::Uuid::new_v4().simple().to_string());
         match source {
             ContentSource::Modrinth => {
                 let details = modrinth::project(&self.net, project).await?;
@@ -501,7 +541,7 @@ impl Core {
                 let file = version
                     .primary_file()
                     .ok_or_else(|| Error::NotFound(format!("a file for {}", details.title)))?;
-                let path = staged.join(&file.filename);
+                let path = staged.join(safe_relative(&file.filename)?);
                 self.net
                     .fetch(&Fetch {
                         url: file.url.clone(),
@@ -542,7 +582,7 @@ impl Core {
                         details.name
                     ))
                 })?;
-                let path = staged.join(&file.file_name);
+                let path = staged.join(safe_relative(&file.file_name)?);
                 self.net
                     .fetch(&Fetch {
                         url,
@@ -769,6 +809,7 @@ impl Core {
                         sha1: file.sha1(),
                         project: file.mod_id,
                         file_id: file.id,
+                        kind: curseforge::kind_of(project.and_then(|p| p.class_id)),
                     });
                 }
             }
@@ -785,8 +826,9 @@ impl Core {
             let stored = self
                 .store
                 .add(&staged.join(&file.file_name), Placement::Link)?;
-            let path = format!("mods/{}", file.file_name);
             let project = names.get(&file.mod_id);
+            let kind = curseforge::kind_of(project.and_then(|p| p.class_id));
+            let path = format!("{}/{}", pack_folder(kind), file.file_name);
             files.insert(
                 path.clone(),
                 TreeFile {
@@ -827,7 +869,7 @@ impl Core {
         })
     }
 
-    fn staging_dir(&self) -> Staging {
+    pub(crate) fn staging_dir(&self) -> Staging {
         Staging(
             self.paths
                 .cache()
@@ -935,6 +977,7 @@ impl Core {
                     sha1: None,
                     project: 0,
                     file_id: 0,
+                    kind: ContentKind::Mod,
                 }),
             }
         }
@@ -1163,12 +1206,19 @@ impl Core {
             if file.url.is_empty() {
                 manual.push(ManualFile {
                     name: file.name.clone(),
-                    page: String::new(),
+                    page: file.curseforge.as_ref().map_or_else(String::new, |cf| {
+                        format!("https://www.curseforge.com/projects/{}", cf.project)
+                    }),
                     file: file.name.clone(),
                     size: file.size,
-                    sha1: Some(file.sha1.clone()),
+                    sha1: Some(file.sha1.clone()).filter(|sha1| !sha1.is_empty()),
                     project: file.curseforge.as_ref().map_or(0, |cf| cf.project),
                     file_id: file.curseforge.as_ref().map_or(0, |cf| cf.file),
+                    kind: match path.split('/').next() {
+                        Some("resourcepacks") => ContentKind::ResourcePack,
+                        Some("shaderpacks") => ContentKind::Shader,
+                        _ => ContentKind::Mod,
+                    },
                 });
                 continue;
             }
@@ -1285,7 +1335,10 @@ impl Core {
         self.save_instance(&instance)?;
 
         task.progress(0, 1, "Assembling the instance");
-        self.apply_tree(&instance, &tree, None, origin.as_ref())?;
+        if let Err(error) = self.apply_tree(&instance, &tree, None, origin.as_ref()) {
+            self.discard_new_instance(&instance.id);
+            return Err(error);
+        }
         let mut lock = self.lockfile(&instance.id)?;
         task.progress(0, 1, "Reading mod details");
         self.describe_pack_mods(&mut lock, &self.paths.game(&instance.id))
@@ -1300,6 +1353,14 @@ impl Core {
             manual: tree.manual,
             unverified,
         })
+    }
+
+    /// Clears away an instance that failed while it was being made. Half of one looks
+    /// finished in the library, and nothing in it is the player's yet.
+    pub(crate) fn discard_new_instance(&self, id: &str) {
+        if let Err(error) = fs::remove_dir_all(self.paths.instance(id)) {
+            tracing::warn!(%error, instance = id, "could not clear a half-made instance");
+        }
     }
 
     fn save_manual_files(&self, id: &str, files: &[ManualFile]) -> Result<()> {
@@ -1342,29 +1403,53 @@ impl Core {
         let mut found = 0;
         for file in waiting {
             let wanted = file.sha1.as_deref().map(str::to_ascii_lowercase);
-            let matching = sizes.iter().find(|(size, path)| {
-                *size == file.size && wanted.is_some() && sha1_of(path) == wanted
+            let matching = sizes.iter().find(|(size, path)| match &wanted {
+                Some(_) => *size == file.size && sha1_of(path) == wanted,
+                // Some packs only say what the file is called, and perhaps its size.
+                None => {
+                    let named = path.file_name().and_then(|name| name.to_str());
+                    named.is_some_and(|name| name.eq_ignore_ascii_case(&file.file))
+                        && (file.size == 0 || *size == file.size)
+                }
             });
             let Some((_, path)) = matching else {
                 left.push(file);
                 continue;
             };
             let stored = self.store.add(path, Placement::Copy)?;
+            let folder = game.join(pack_folder(file.kind));
+            // The version from before a pack update, which would load beside this one.
+            let older: Vec<String> = lock
+                .shelf(file.kind)
+                .iter()
+                .filter(|entry| {
+                    entry.file != file.file
+                        && matches!(entry.source, Source::CurseForge { project, .. } if project == file.project && project != 0)
+                })
+                .map(LockedMod::disk_name)
+                .collect();
+            for name in &older {
+                remove_if_there(&folder.join(name))?;
+            }
             self.store.place(
                 &stored.hash,
-                &game.join("mods").join(&file.file),
+                &folder.join(safe_relative(&file.file)?),
                 Placement::Link,
             )?;
-            lock.mods.retain(|entry| entry.file != file.file);
-            lock.mods.push(LockedMod {
+            let shelf = lock.shelf_mut(file.kind);
+            shelf.retain(|entry| entry.file != file.file && !older.contains(&entry.disk_name()));
+            shelf.push(LockedMod {
                 name: file.name.clone(),
                 file: file.file.clone(),
                 hash: stored.hash,
                 size: stored.size,
                 enabled: true,
-                source: Source::CurseForge {
-                    project: file.project,
-                    file: file.file_id,
+                source: match file.project {
+                    0 => Source::Manual,
+                    project => Source::CurseForge {
+                        project,
+                        file: file.file_id,
+                    },
                 },
                 origin: Origin::Manual,
                 side: Side::Both,
@@ -1482,11 +1567,8 @@ impl Core {
         let state = self
             .pack_state(id)
             .ok_or_else(|| Error::NotFound("a modpack for this instance".into()))?;
-        if self.game_running(id) {
-            return Err(Error::Other(
-                "close the game before updating this pack".into(),
-            ));
-        }
+        self.cancel_check(id).await;
+        let _claim = self.claim(id)?;
         let task = Task::start(&self.events, format!("Updating {}", state.name));
         let outcome = self.run_pack_update(id, state, None, &task).await;
         match outcome {
@@ -1506,11 +1588,8 @@ impl Core {
         let state = self
             .pack_state(id)
             .ok_or_else(|| Error::NotFound("a modpack for this instance".into()))?;
-        if self.game_running(id) {
-            return Err(Error::Other(
-                "close the game before updating this pack".into(),
-            ));
-        }
+        self.cancel_check(id).await;
+        let _claim = self.claim(id)?;
         let task = Task::start(&self.events, format!("Updating {}", state.name));
         let outcome = self.run_pack_update(id, state, Some(version), &task).await;
         match outcome {
@@ -1547,15 +1626,34 @@ impl Core {
                 .download_pack(state.origin.source, &state.origin.project, None, version)
                 .await?;
             let tree = self.read_pack(&path, task).await;
-            let _ = fs::remove_file(&path);
+            discard_download(&path);
             (tree?, origin)
         };
 
-        self.trail(id).mark(
+        let trail = self.trail(id);
+        trail.mark(
             &format!("Before updating {}", state.name),
             WaymarkKind::Automatic,
         )?;
+        let before = trail.list()?.pop();
+        let updated = self.merge_pack(id, &state, tree, &origin, task).await;
+        if updated.is_err()
+            && let Some(before) = before
+            && let Err(error) = trail.restore(&before.id)
+        {
+            tracing::warn!(%error, instance = id, "could not undo a pack update that failed");
+        }
+        updated
+    }
 
+    async fn merge_pack(
+        &self,
+        id: &str,
+        state: &PackState,
+        tree: PackTree,
+        origin: &PackOrigin,
+        task: &Task,
+    ) -> Result<PackUpdateReport> {
         let mut instance = self.instance(id)?;
         let minecraft_changed = instance.minecraft != tree.minecraft;
         if minecraft_changed || instance.loader != tree.loader {
@@ -1573,10 +1671,25 @@ impl Core {
         }
 
         task.progress(0, 1, "Merging your changes");
-        let mut report = self.apply_tree(&instance, &tree, Some(&state), Some(&origin))?;
+        let mut report = self.apply_tree(&instance, &tree, Some(state), Some(origin))?;
         report.minecraft_changed = minecraft_changed;
-        self.save_manual_files(id, &tree.manual)?;
+        report.unverified = unverified_code(&tree, Some(origin));
+        report.unverified.retain(|path| {
+            let hash = tree.files.iter().find(|file| file.path == *path);
+            !state
+                .files
+                .values()
+                .any(|known| known.path == *path && hash.is_some_and(|f| f.hash == known.hash))
+        });
+        let have = self.lockfile(id)?;
         report.manual = tree.manual;
+        report.manual.retain(|file| {
+            !have.everything().any(|(_, entry)| {
+                matches!(entry.source, Source::CurseForge { file: id, .. } if id == file.file_id && id != 0)
+                    || (file.file_id == 0 && entry.file == file.file)
+            })
+        });
+        self.save_manual_files(id, &report.manual)?;
         report.version = origin.version.clone();
 
         let mut lock = self.lockfile(id)?;
@@ -1605,16 +1718,20 @@ impl Core {
         let mut lock = self.lockfile(&instance.id)?;
         lock.reconcile(&game, &self.store)?;
 
-        let theirs: BTreeMap<String, &TreeFile> = tree.files.iter().map(|f| (f.key(), f)).collect();
-        let empty = BTreeMap::new();
-        let base_files = base.map_or(&empty, |state| &state.files);
+        let theirs = keyed(&tree.files);
+        let mut base_files = base.map_or_else(BTreeMap::new, |state| state.files.clone());
 
         // Where each file is on disk now. Mods are found through the lockfile,
         // because a mod the player updated themselves has a new file name.
         let mut on_disk: BTreeMap<String, (String, bool)> = BTreeMap::new();
         for entry in &lock.mods {
+            let path = format!("mods/{}", entry.file);
+            // A project's second file goes by its path. See `keyed`.
+            if theirs.contains_key(&path) || base_files.contains_key(&path) {
+                continue;
+            }
             if let Some(key) = project_key(&entry.source) {
-                on_disk.insert(key, (format!("mods/{}", entry.file), !entry.enabled));
+                on_disk.insert(key, (path, !entry.enabled));
             }
         }
         for (key, path) in base_files
@@ -1629,6 +1746,28 @@ impl Core {
                 on_disk.insert(key.clone(), (path.clone(), false));
             } else if game.join(format!("{path}.disabled")).is_file() {
                 on_disk.insert(key.clone(), (path.clone(), true));
+            }
+        }
+
+        // A pack can start naming a mod on a store that it used to carry itself, or
+        // the other way round. That's still the same file, not one removed and
+        // another added, and treating it as two would delete it.
+        for (key, file) in &theirs {
+            if base_files.contains_key(key) {
+                continue;
+            }
+            let path = on_disk.get(key).map_or(&file.path, |(path, _)| path);
+            let before = base_files
+                .iter()
+                .find(|(old, base)| base.path == *path && !theirs.contains_key(*old))
+                .map(|(old, _)| old.clone());
+            if let Some(before) = before
+                && let Some(base) = base_files.remove(&before)
+            {
+                base_files.insert(key.clone(), base);
+                if let Some(place) = on_disk.remove(&before) {
+                    on_disk.entry(key.clone()).or_insert(place);
+                }
             }
         }
 
@@ -1651,7 +1790,18 @@ impl Core {
             .iter()
             .map(|(k, f)| (k.clone(), f.hash.clone()))
             .collect();
-        let merge = plan_merge(&base_hashes, &ours, &their_hashes);
+        let mut merge = plan_merge(&base_hashes, &ours, &their_hashes);
+        // The same file can belong in another folder now, like a resource pack that
+        // was put with the mods.
+        let folder = |path: &str| path.split('/').next().map(str::to_string);
+        for (key, file) in &theirs {
+            let moved = on_disk
+                .get(key)
+                .is_some_and(|(path, _)| folder(path) != folder(&file.path));
+            if moved && ours.get(key) == Some(&file.hash) && !merge.place.contains(key) {
+                merge.place.push(key.clone());
+            }
+        }
 
         let pack_name = tree.name.clone();
         let mut report = PackUpdateReport::default();
@@ -1662,7 +1812,7 @@ impl Core {
                 } else {
                     path.clone()
                 };
-                let _ = fs::remove_file(game.join(&actual));
+                remove_if_there(&game.join(&actual))?;
                 lock.mods.retain(|m| format!("mods/{}", m.file) != *path);
                 report.removed += 1;
             }
@@ -1679,7 +1829,7 @@ impl Core {
                 } else {
                     path.clone()
                 };
-                let _ = fs::remove_file(game.join(actual));
+                remove_if_there(&game.join(actual))?;
                 report.updated += 1;
             } else {
                 report.added += 1;
@@ -1696,6 +1846,9 @@ impl Core {
             )?;
 
             if !file.path.starts_with("mods/") {
+                if let Some((path, _)) = &previous {
+                    lock.mods.retain(|m| format!("mods/{}", m.file) != *path);
+                }
                 continue;
             }
             let old = previous.as_ref().and_then(|(path, _)| {
@@ -1919,7 +2072,7 @@ fn is_code(path: &str) -> bool {
 
 /// A scratch folder for one pack. It goes however the install ends, so a
 /// failed download or a bad pack can't leave gigabytes behind in the cache.
-struct Staging(PathBuf);
+pub(crate) struct Staging(PathBuf);
 
 impl std::ops::Deref for Staging {
     type Target = Path;
@@ -1937,6 +2090,14 @@ impl AsRef<Path> for Staging {
 impl Drop for Staging {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Removes a pack from `download_pack`, with the folder it was given.
+fn discard_download(pack: &Path) {
+    let _ = fs::remove_file(pack);
+    if let Some(folder) = pack.parent() {
+        let _ = fs::remove_dir(folder);
     }
 }
 
@@ -2092,6 +2253,7 @@ mod tests {
             sha1: Some(sha1.into()),
             project: 1,
             file_id: 2,
+            kind: ContentKind::Mod,
         };
         // A browser renames a repeat download, and a same-sized stranger mustn't count.
         fs::write(downloads.join("real (1).jar"), b"the real jar").unwrap();
@@ -2369,6 +2531,113 @@ mod tests {
             project: project.into(),
             version: version.into(),
         }
+    }
+
+    /// Installs one version of a pack over another and says what's in a folder after.
+    fn after_update(folder: &str, versions: &[&[(&str, &str, Source)]]) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(dir.path(), crate::event::silent()).unwrap();
+        let instance = core
+            .register_instance("Pack", "1.21.4", Loader::default(), "x".into(), None)
+            .unwrap();
+        for (number, files) in versions.iter().enumerate() {
+            let files = files
+                .iter()
+                .map(|(path, text, source)| {
+                    tree_file(path, text, &core, dir.path(), source.clone())
+                })
+                .collect();
+            let state = core.pack_state(&instance.id);
+            let origin = origin(&number.to_string());
+            core.apply_tree(&instance, &tree(files), state.as_ref(), Some(&origin))
+                .unwrap();
+        }
+        let mut names: Vec<String> = fs::read_dir(core.paths.game(&instance.id).join(folder))
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_mod_that_moves_between_the_pack_and_a_store_is_not_lost() {
+        let carried = ("mods/x.jar", "x one", Source::Manual);
+        let same = ("mods/x.jar", "x one", modrinth("x", "1"));
+        let newer = ("mods/x.jar", "x two", modrinth("x", "2"));
+        for versions in [
+            [&[carried.clone()][..], &[same.clone()][..]],
+            [&[same][..], &[carried.clone()][..]],
+            [&[carried][..], &[newer][..]],
+        ] {
+            assert_eq!(after_update("mods", &versions), ["x.jar"]);
+        }
+    }
+
+    #[test]
+    fn two_files_from_one_project_are_both_installed_and_updated() {
+        let first = [
+            ("mods/a-1.jar", "a one", modrinth("both", "1")),
+            ("mods/b.jar", "b one", modrinth("both", "2")),
+        ];
+        assert_eq!(after_update("mods", &[&first]), ["a-1.jar", "b.jar"]);
+        let second = [
+            ("mods/a-2.jar", "a two", modrinth("both", "3")),
+            ("mods/b.jar", "b two", modrinth("both", "4")),
+        ];
+        assert_eq!(
+            after_update("mods", &[&first, &second]),
+            ["a-2.jar", "b.jar"]
+        );
+    }
+
+    #[test]
+    fn a_resource_pack_put_with_the_mods_moves_where_it_belongs() {
+        let source = Source::CurseForge {
+            project: 5,
+            file: 6,
+        };
+        let wrong = [("mods/pretty.zip", "zip", source.clone())];
+        let right = [("resourcepacks/pretty.zip", "zip", source)];
+        assert!(after_update("mods", &[&wrong, &right]).is_empty());
+        assert_eq!(
+            after_update("resourcepacks", &[&wrong, &right]),
+            ["pretty.zip"]
+        );
+    }
+
+    #[test]
+    fn a_file_fetched_by_hand_replaces_its_older_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(dir.path().join("data"), crate::event::silent()).unwrap();
+        let instance = core
+            .register_instance("Pack", "1.21.4", Loader::default(), "x".into(), None)
+            .unwrap();
+        let downloads = dir.path().join("Downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        for (version, file_id) in [("foo-1.jar", 1), ("foo-2.jar", 2)] {
+            fs::write(downloads.join(version), version).unwrap();
+            let wanted = ManualFile {
+                name: "Foo".into(),
+                page: String::new(),
+                file: version.into(),
+                size: 0,
+                // ATLauncher only gives names.
+                sha1: None,
+                project: 7,
+                file_id,
+                kind: ContentKind::Mod,
+            };
+            core.save_manual_files(&instance.id, &[wanted]).unwrap();
+            let left = core.collect_manual_files(&instance.id, &downloads).unwrap();
+            assert!(left.is_empty());
+        }
+        let mods = core.paths.game(&instance.id).join("mods");
+        assert!(!mods.join("foo-1.jar").exists() && mods.join("foo-2.jar").is_file());
+        assert_eq!(core.lockfile(&instance.id).unwrap().mods.len(), 1);
     }
 
     #[test]

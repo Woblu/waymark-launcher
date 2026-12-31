@@ -80,11 +80,10 @@ fn hide_after(line: &str, markers: &[&str]) -> String {
         };
         let value = start + marker.len();
         let rest = &line[value..];
-        let skipped = rest.len() - rest.trim_start().len();
-        let length = rest
-            .trim_start()
-            .find([' ', ',', ']'])
-            .unwrap_or(rest.trim_start().len());
+        // Forge lists arguments with commas: "--uuid, 069a...".
+        let value_text = rest.trim_start_matches([' ', '\t', ',']);
+        let skipped = rest.len() - value_text.len();
+        let length = value_text.find([' ', ',', ']']).unwrap_or(value_text.len());
         line.replace_range(value + skipped..value + skipped + length, "[hidden]");
     }
     line

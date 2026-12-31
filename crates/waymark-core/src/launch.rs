@@ -262,6 +262,22 @@ pub(crate) struct Launch {
     pub appdata: Option<std::path::PathBuf>,
 }
 
+/// An instance taken with `Core::claim`. Dropping it lets go.
+pub(crate) struct Claim {
+    core: Core,
+    id: String,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.core
+            .claimed
+            .lock()
+            .expect("claim list poisoned")
+            .remove(&self.id);
+    }
+}
+
 /// Builds the full argument list after the Java binary.
 pub fn build_arguments(
     paths: &Paths,
@@ -400,6 +416,42 @@ impl Core {
             .contains_key(id)
     }
 
+    /// Whether the game is running, or something has claimed the instance's files:
+    /// a launch that's still getting ready, an update, a restore.
+    pub(crate) fn in_use(&self, id: &str) -> bool {
+        self.game_running(id)
+            || self
+                .claimed
+                .lock()
+                .expect("claim list poisoned")
+                .contains(id)
+    }
+
+    /// Takes an instance's files for one job, so nothing else changes them and the
+    /// game can't start on them halfway. Windows won't delete a mod the game has
+    /// open, and a mod swapped underneath a running game can crash it anywhere.
+    pub(crate) fn claim(&self, id: &str) -> Result<Claim> {
+        if self.game_running(id) {
+            return Err(Error::Other(
+                "Close the game first. Its files can't change while it's running.".into(),
+            ));
+        }
+        let taken = self
+            .claimed
+            .lock()
+            .expect("claim list poisoned")
+            .insert(id.to_string());
+        if !taken {
+            return Err(Error::Other(
+                "This instance is starting or being changed. Wait for that to finish first.".into(),
+            ));
+        }
+        Ok(Claim {
+            core: self.clone(),
+            id: id.to_string(),
+        })
+    }
+
     pub fn stop_game(&self, id: &str) -> Result<()> {
         let stop = self
             .games
@@ -428,6 +480,7 @@ impl Core {
         if self.game_running(id) {
             return Err(Error::Other("this instance is already running".into()));
         }
+        let _claim = self.claim(id)?;
         let instance = self.instance(id)?;
         let task = Task::start(&self.events, format!("Launching {}", instance.name));
         let started = self
@@ -572,6 +625,15 @@ impl Core {
         tokio::task::spawn_blocking(move || trail.mark("Before playing", WaymarkKind::Launch))
             .await
             .map_err(|e| Error::Other(e.to_string()))??;
+
+        // After the waymark, which notices mods added or removed by hand.
+        let (core, about) = (self.clone(), instance.clone());
+        let guarded = tokio::task::spawn_blocking(move || core.guard_worlds(&about))
+            .await
+            .map_err(|e| Error::Other(e.to_string()))?;
+        if let Err(error) = guarded {
+            tracing::warn!(%error, "could not check whether worlds need backing up");
+        }
 
         let hooks = hook_environment(&self.paths, instance, &java);
 
@@ -768,6 +830,18 @@ mod tests {
             access_token: "secret".into(),
             xuid: "1".into(),
         }
+    }
+
+    #[test]
+    fn an_instance_s_files_are_only_for_one_job_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(dir.path(), crate::event::silent()).unwrap();
+        let first = core.claim("pack").unwrap();
+        assert!(core.claim("pack").is_err());
+        assert!(core.claim("other").is_ok());
+        assert!(core.in_use("pack") && !core.game_running("pack"));
+        drop(first);
+        assert!(!core.in_use("pack") && core.claim("pack").is_ok());
     }
 
     #[test]

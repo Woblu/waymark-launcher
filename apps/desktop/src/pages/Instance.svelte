@@ -97,7 +97,10 @@
       // One sentence a line, so each is translated on its own.
       app.changed(id, `Updated to ${report.version}`, notes.filter(Boolean).join('\n'));
       app.contentTick++;
-      app.checkUpdate(id);
+      // Files still to be fetched by hand would stop the game, and the check would undo the update.
+      const check = report.manual.length ? undefined : () => void app.checkUpdate(id);
+      if (report.unverified.length) app.unverified = { instance: id, name: entry?.name ?? '', files: report.unverified, updated: true, then: check };
+      else check?.();
       await app.refresh();
     } catch (error) {
       app.fail(error, 'Could not update the pack');
@@ -187,7 +190,7 @@
     {#if packUpdate}
       <div class="notice">
         <span><strong>{`${packUpdate.name} ${packUpdate.latest} is available.`}</strong> {`You're on ${packUpdate.current}. Your own mods and edited files are kept.`}</span>
-        <button class="btn" disabled={updatingPack} onclick={updatePack}>{updatingPack ? 'Updating' : 'Update pack'}</button>
+        <button class="btn" disabled={updatingPack || entry.running} title={entry.running ? 'Close the game first.' : undefined} onclick={updatePack}>{updatingPack ? 'Updating' : 'Update pack'}</button>
       </div>
     {/if}
 

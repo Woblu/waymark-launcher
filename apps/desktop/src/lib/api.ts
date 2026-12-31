@@ -247,7 +247,12 @@ export interface ServerStatus {
   icon?: string | null;
 }
 
-export interface Trashed { id: string; kind: 'instance' | 'world' | 'screenshot'; name: string; instance: string; folder: string; at: string }
+export interface Trashed { id: string; kind: 'instance' | 'world' | 'screenshot' | 'backup'; name: string; instance: string; folder: string; at: string }
+
+/** A zipped world: `automatic` ones the launcher took before playing with changed mods, `other` ones the game made. */
+export interface WorldBackup { file: string; folder: string; name: string; at: number; size: number; kind: 'automatic' | 'manual' | 'other' }
+/** `replaced` is the world that was in the way, now in Recently deleted. */
+export interface RestoredBackup { name: string; replaced: Trashed | null }
 
 export interface ModUpdate {
   kind: ContentKind;
@@ -317,6 +322,8 @@ export interface Settings {
   autoUpdate: boolean;
   betaUpdates: boolean;
   checkUpdates: boolean;
+  /** Zips the latest worlds the first time an instance is played after its mods change. */
+  backUpWorlds: boolean;
   /** Starter mods by Minecraft version, with `*` for every version. */
   starters: Record<string, Starter[]>;
   /** Game options follow the player between instances. */
@@ -371,7 +378,7 @@ export interface ServerDetails extends PublicServer {
   page: string;
   instance: string | null;
 }
-export interface ServerInstance { instance: LibraryEntry; address: string; created: boolean; updated: boolean; manual: ManualFile[] }
+export interface ServerInstance { instance: LibraryEntry; address: string; created: boolean; updated: boolean; manual: ManualFile[]; unverified: string[] }
 export interface KeptServer { id: string; name: string; address: string; icon?: string | null }
 export interface KnownServer { name: string; address: string; icon: string | null; instances: { id: string; name: string; minecraft: string }[] }
 
@@ -407,6 +414,8 @@ export interface PackUpdateReport {
   stayedRemoved: string[];
   minecraftChanged: boolean;
   manual: ManualFile[];
+  /** Program files this version carries itself that the last one didn't. */
+  unverified: string[];
 }
 
 export interface ServerExport { folder: string; mods: number; skipped: string[] }
@@ -434,7 +443,8 @@ export type CoreEvent =
   | { type: 'taskFailed'; id: string; message: string }
   | { type: 'gameStarted'; instance: string; pid: number }
   | { type: 'gameExited'; instance: string; code: number | null; playedSecs: number; crash: CrashReport | null }
-  | { type: 'serverStopped'; instance: string };
+  | { type: 'serverStopped'; instance: string }
+  | { type: 'backupFailed'; instance: string; world: string; message: string };
 
 export interface LogBatch { instance: string; lines: { text: string; error: boolean }[] }
 
@@ -520,6 +530,9 @@ export const api = {
   recentWorlds: () => call<RecentWorld[]>('recent_worlds'),
   deleteWorld: (id: string, folder: string) => call<Trashed>('delete_world', { id, folder }),
   backUpWorld: (id: string, folder: string) => call<string>('back_up_world', { id, folder }),
+  worldBackups: (id: string) => call<WorldBackup[]>('world_backups', { id }),
+  restoreBackup: (id: string, file: string) => call<RestoredBackup>('restore_backup', { id, file }),
+  deleteBackup: (id: string, file: string) => call<Trashed>('delete_backup', { id, file }),
   dataPacks: (id: string, world: string) => call<LockedMod[]>('data_packs', { id, world }),
   servers: (id: string) => call<SavedServer[]>('servers', { id }),
   addServer: (id: string, name: string, address: string) => call<SavedServer[]>('add_server', { id, name, address }),

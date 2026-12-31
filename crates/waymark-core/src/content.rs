@@ -123,6 +123,7 @@ pub struct UpdatePick {
 /// A file about to take another's place.
 struct Replacement {
     kind: ContentKind,
+    name: String,
     old_hash: String,
     file: String,
     url: String,
@@ -131,7 +132,10 @@ struct Replacement {
     version: String,
     source: Source,
     remote_hash: Option<String>,
-    needs: Vec<String>,
+    /// The projects this version can't do without.
+    needs: Vec<(ContentSource, String)>,
+    /// Whether the player chose this exact version, rather than the newest.
+    chosen: bool,
 }
 
 /// What the player asked to install.
@@ -156,9 +160,16 @@ pub(crate) struct Planned {
     version: String,
     icon: Option<String>,
     side: Side,
-    pub(crate) project_key: String,
+    project_key: String,
     requires: Vec<String>,
     remote_hash: Option<String>,
+}
+
+impl Planned {
+    /// What `installed_keys` will hold for it.
+    pub(crate) fn keys(&self) -> [String; 2] {
+        [self.project_key.clone(), name_key(self.kind, &self.name)]
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -183,8 +194,32 @@ pub(crate) fn project_key(source: &Source) -> Option<String> {
     }
 }
 
-/// What's already here, so nothing is installed twice. A data pack only counts
-/// in its own world, because each world can have its own copy.
+/// How content is known by name, for when it has no store id to match.
+fn name_key(kind: ContentKind, name: &str) -> String {
+    format!("{kind:?}:{name}").to_lowercase()
+}
+
+/// Deletes a file that may already be gone. Any other failure matters: a mod left
+/// behind loads beside its replacement and stops the game from starting.
+pub(crate) fn remove_if_there(path: &std::path::Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
+/// A file name from a store, checked so it can't be a path to somewhere else.
+fn plain_name(name: &str) -> Result<&str> {
+    if safe_relative(name)?.components().count() == 1 {
+        Ok(name)
+    } else {
+        Err(Error::Other(format!("refused a file named {name}")))
+    }
+}
+
+/// What's already here, by id and by name, so nothing is installed twice even when
+/// one copy came from another store. A data pack only counts in its own world,
+/// because each world can have its own copy.
 pub(crate) fn installed_keys(
     lock: &Lockfile,
     kind: ContentKind,
@@ -195,7 +230,11 @@ pub(crate) fn installed_keys(
             *shelf != ContentKind::DataPack
                 || (kind == ContentKind::DataPack && entry.group.as_deref() == world)
         })
-        .filter_map(|(_, entry)| project_key(&entry.source))
+        .flat_map(|(shelf, entry)| {
+            project_key(&entry.source)
+                .into_iter()
+                .chain(Some(name_key(shelf, &entry.name)))
+        })
         .collect()
 }
 
@@ -246,8 +285,9 @@ impl Core {
             .lockfile(id)?
             .everything()
             .flat_map(|(kind, entry)| {
-                let name = format!("{kind:?}:{}", entry.name).to_lowercase();
-                project_key(&entry.source).into_iter().chain(Some(name))
+                project_key(&entry.source)
+                    .into_iter()
+                    .chain(Some(name_key(kind, &entry.name)))
             })
             .collect())
     }
@@ -375,28 +415,29 @@ impl Core {
         world: Option<String>,
         task: &Task,
     ) -> Result<()> {
-        let staged = self.paths.cache().join("downloads");
-        let fetches: Vec<Fetch> = planned
-            .iter()
-            .map(|p| Fetch {
-                url: p.url.clone(),
-                dest: staged.join(&p.file),
-                hash: p.hash.clone(),
-                size: Some(p.size),
-            })
-            .collect();
+        let staged = self.staging_dir();
         self.net
-            .fetch_all(fetches, |done, total| {
+            .fetch_all(downloads(planned, &staged)?, |done, total| {
                 task.progress(done, total, "Downloading")
             })
             .await?;
+        self.place_planned(instance, &mut lock, planned, &staged, world)?;
+        lock.save(&self.paths.instance(&instance.id))
+    }
 
+    /// Puts files fetched with `downloads` in the instance and its lockfile.
+    fn place_planned(
+        &self,
+        instance: &Instance,
+        lock: &mut Lockfile,
+        planned: &[Planned],
+        staged: &std::path::Path,
+        world: Option<String>,
+    ) -> Result<()> {
         let game = self.paths.game(&instance.id);
         let mut stored: HashMap<String, String> = HashMap::new();
         for plan in planned {
-            let path = staged.join(&plan.file);
-            let file = self.store.add(&path, Placement::Link)?;
-            let _ = fs::remove_file(&path);
+            let file = self.store.add(&staged.join(&plan.file), Placement::Link)?;
             stored.insert(plan.project_key.clone(), file.hash.clone());
             let entry = LockedMod {
                 name: plan.name.clone(),
@@ -425,8 +466,8 @@ impl Core {
                 .retain(|m| m.file != plan.file || m.group != entry.group);
             lock.shelf_mut(plan.kind).push(entry);
         }
-        link_requirements(&mut lock, planned, &stored);
-        lock.save(&self.paths.instance(&instance.id))
+        link_requirements(lock, planned, &stored);
+        Ok(())
     }
 
     pub(crate) async fn plan_modrinth(
@@ -446,14 +487,17 @@ impl Core {
             }
             let details = modrinth::project(&self.net, &id).await?;
             let key = format!("modrinth:{}", details.id);
-            if already.contains(&key) {
-                continue;
-            }
             let dependency_kind = if needed_by.is_some() {
                 ContentKind::Mod
             } else {
                 kind
             };
+            // Asking for one exact version means wanting it whatever is there.
+            let exact = needed_by.is_none() && wanted.is_some();
+            let same_name = already.contains(&name_key(dependency_kind, &details.title));
+            if already.contains(&key) || (same_name && !exact) {
+                continue;
+            }
             let versions = modrinth::versions(
                 &self.net,
                 &details.id,
@@ -529,6 +573,10 @@ impl Core {
             } else {
                 kind
             };
+            let exact = needed_by.is_none() && wanted.is_some();
+            if !exact && already.contains(&name_key(dependency_kind, &details.name)) {
+                continue;
+            }
             let files = match wanted.filter(|_| needed_by.is_none()) {
                 // The list stops at 50 files, so a chosen file is fetched directly.
                 Some(wanted) => {
@@ -603,6 +651,10 @@ impl Core {
         world: Option<&str>,
         enabled: bool,
     ) -> Result<Vec<LockedMod>> {
+        let _claim = match kind {
+            ContentKind::Mod => Some(self.claim(id)?),
+            _ => None,
+        };
         let mut lock = self.lockfile(id)?;
         let game = self.paths.game(id);
         let entry = lock
@@ -668,6 +720,7 @@ impl Core {
 
     /// Removes several mods as one waymark, so one return undoes them all.
     pub fn remove_mods(&self, id: &str, hashes: &[String]) -> Result<Option<WaymarkSummary>> {
+        let _claim = self.claim(id)?;
         let mut lock = self.lockfile(id)?;
         let names: Vec<String> = lock
             .mods
@@ -681,6 +734,7 @@ impl Core {
         let mods_dir = self.paths.game(id).join("mods");
         let mut removing = names.clone();
         let mut removed = 0;
+        let mut stuck = None;
         while let Some(gone) = removing.pop() {
             let mut kept = Vec::with_capacity(lock.mods.len());
             for mut entry in std::mem::take(&mut lock.mods) {
@@ -692,7 +746,12 @@ impl Core {
                     _ => false,
                 };
                 if entry.name == gone || orphaned {
-                    let _ = fs::remove_file(mods_dir.join(entry.disk_name()));
+                    if let Err(error) = remove_if_there(&mods_dir.join(entry.disk_name())) {
+                        // Still there, so it has to stay on the list too.
+                        stuck = Some(error);
+                        kept.push(entry);
+                        continue;
+                    }
                     removed += 1;
                     if entry.name != gone {
                         removing.push(entry.name.clone());
@@ -704,6 +763,9 @@ impl Core {
             lock.mods = kept;
         }
         lock.save(&self.paths.instance(id))?;
+        if let Some(error) = stuck {
+            return Err(error);
+        }
         let label = match (names.as_slice(), removed - names.len()) {
             ([name], 0) => format!("Removed {name}"),
             ([name], 1) => format!("Removed {name} and 1 unused dependency"),
@@ -832,6 +894,8 @@ impl Core {
         picks: &[UpdatePick],
     ) -> Result<Option<WaymarkSummary>> {
         let instance = self.instance(id)?;
+        self.cancel_check(id).await;
+        let _claim = self.claim(id)?;
         let task = Task::start(&self.events, format!("Updating {}", instance.name));
         match self.update_mods(&instance, picks, &task).await {
             Ok(mark) => {
@@ -956,6 +1020,7 @@ impl Core {
                         };
                         out.push(Replacement {
                             kind,
+                            name: entry.name.clone(),
                             old_hash: entry.hash.clone(),
                             file: file.filename.clone(),
                             url: file.url.clone(),
@@ -967,11 +1032,12 @@ impl Core {
                                 version: version.id.clone(),
                             },
                             remote_hash: Some(file.hashes.sha512.clone()),
-                            needs: if wanted.is_some() {
-                                version.required_projects()
-                            } else {
-                                Vec::new()
-                            },
+                            needs: version
+                                .required_projects()
+                                .into_iter()
+                                .map(|needed| (ContentSource::Modrinth, needed))
+                                .collect(),
+                            chosen: wanted.is_some(),
                         });
                     }
                     Source::CurseForge { project, .. } => {
@@ -998,6 +1064,7 @@ impl Core {
                         })?;
                         out.push(Replacement {
                             kind,
+                            name: entry.name.clone(),
                             old_hash: entry.hash.clone(),
                             file: file.file_name.clone(),
                             url,
@@ -1009,7 +1076,12 @@ impl Core {
                                 file: file.id,
                             },
                             remote_hash: None,
-                            needs: Vec::new(),
+                            needs: file
+                                .required_mods()
+                                .into_iter()
+                                .map(|needed| (ContentSource::CurseForge, needed.to_string()))
+                                .collect(),
+                            chosen: wanted.is_some(),
                         });
                     }
                     Source::Manual => {}
@@ -1019,6 +1091,70 @@ impl Core {
         Ok(out)
     }
 
+    /// Plans whatever the new versions need that isn't here yet. An update whose
+    /// dependency can't be had is left out, because installing it would stop the game
+    /// from starting. If the player asked for that exact version, they hear why.
+    async fn plan_needs(
+        &self,
+        instance: &Instance,
+        lock: &Lockfile,
+        changes: Vec<Replacement>,
+    ) -> Result<(Vec<Replacement>, Vec<Planned>)> {
+        let mut already = installed_keys(lock, ContentKind::Mod, None);
+        let mut ready = Vec::new();
+        let mut extras: Vec<Planned> = Vec::new();
+        let mut held_back = None;
+        'changes: for change in changes {
+            let mut found: Vec<Planned> = Vec::new();
+            if change.kind == ContentKind::Mod {
+                for (source, project) in &change.needs {
+                    let mut have = already.clone();
+                    have.extend(found.iter().flat_map(Planned::keys));
+                    let plan = if *source == ContentSource::CurseForge {
+                        self.plan_curseforge(instance, &have, project, ContentKind::Mod, None)
+                            .await
+                    } else {
+                        self.plan_modrinth(instance, &have, project, ContentKind::Mod, None)
+                            .await
+                    };
+                    match plan {
+                        Ok(plan) => found.extend(plan),
+                        Err(error @ (Error::NotFound(_) | Error::Other(_))) if !change.chosen => {
+                            tracing::warn!(%error, update = change.name, "left out an update whose dependency isn't available");
+                            held_back = Some(error);
+                            continue 'changes;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            for plan in &mut found {
+                already.extend(plan.keys());
+                if plan.origin == Origin::Manual {
+                    plan.origin = Origin::Dependency {
+                        of: vec![change.name.clone()],
+                    };
+                }
+            }
+            // Two updates can need the same new mod, and it goes when both have.
+            for plan in &mut extras {
+                let needed = change.needs.iter().any(|(source, project)| {
+                    plan.project_key == format!("{source:?}:{project}").to_lowercase()
+                        || plan.project_key == format!("modrinth:{project}")
+                });
+                if needed && let Origin::Dependency { of } = &mut plan.origin {
+                    of.push(change.name.clone());
+                }
+            }
+            extras.extend(found);
+            ready.push(change);
+        }
+        match held_back {
+            Some(error) if ready.is_empty() => Err(error),
+            _ => Ok((ready, extras)),
+        }
+    }
+
     async fn update_mods(
         &self,
         instance: &Instance,
@@ -1026,39 +1162,68 @@ impl Core {
         task: &Task,
     ) -> Result<Option<WaymarkSummary>> {
         let mut lock = self.lockfile(&instance.id)?;
-        let chosen = self.plan_replacements(instance, &lock, picks).await?;
-        if chosen.is_empty() {
+        let changes = self.plan_replacements(instance, &lock, picks).await?;
+        let (changes, extras) = self.plan_needs(instance, &lock, changes).await?;
+        if changes.is_empty() {
             return Ok(None);
         }
-        let staged = self.paths.cache().join("downloads");
-        let fetches = chosen
-            .iter()
-            .map(|change| Fetch {
+        // Everything is downloaded before anything changes, so a lost connection
+        // leaves the instance as it was.
+        let staged = self.staging_dir();
+        let mut fetches = downloads(&extras, &staged)?;
+        for change in &changes {
+            fetches.push(Fetch {
                 url: change.url.clone(),
-                dest: staged.join(&change.file),
+                dest: staged.join(plain_name(&change.file)?),
                 hash: change.expected.clone(),
                 size: Some(change.size),
-            })
-            .collect();
+            });
+        }
         self.net
             .fetch_all(fetches, |done, total| {
                 task.progress(done, total, "Downloading updates")
             })
             .await?;
 
+        let (count, added) = (changes.len(), extras.len());
+        let placed = self
+            .replace_files(instance, &mut lock, changes, &staged)
+            .and_then(|()| self.place_planned(instance, &mut lock, &extras, &staged, None));
+        // Saved even after a failure, so what did change is still known about.
+        lock.save(&self.paths.instance(&instance.id))?;
+        placed?;
+        let updated = if count == 1 {
+            "Updated 1 file".to_string()
+        } else {
+            format!("Updated {count} files")
+        };
+        let label = match added {
+            0 => updated,
+            1 => format!("{updated} and added 1 dependency"),
+            n => format!("{updated} and added {n} dependencies"),
+        };
+        self.trail(&instance.id).mark(&label, WaymarkKind::Update)
+    }
+
+    fn replace_files(
+        &self,
+        instance: &Instance,
+        lock: &mut Lockfile,
+        changes: Vec<Replacement>,
+        staged: &std::path::Path,
+    ) -> Result<()> {
         let game = self.paths.game(&instance.id);
-        let count = chosen.len();
-        let mut needed = Vec::new();
-        for change in chosen {
-            let path = staged.join(&change.file);
-            let stored = self.store.add(&path, Placement::Link)?;
+        for change in changes {
+            let stored = self
+                .store
+                .add(&staged.join(&change.file), Placement::Link)?;
             let entry = lock
                 .shelf_mut(change.kind)
                 .iter_mut()
                 .find(|m| m.hash == change.old_hash)
                 .ok_or_else(|| Error::NotFound("that file".into()))?;
             let folder = game.join(content_folder(change.kind, entry));
-            let _ = fs::remove_file(folder.join(entry.disk_name()));
+            remove_if_there(&folder.join(entry.disk_name()))?;
             entry.file = change.file;
             entry.hash = stored.hash.clone();
             entry.size = stored.size;
@@ -1070,33 +1235,8 @@ impl Core {
                 &folder.join(entry.disk_name()),
                 Placement::Link,
             )?;
-            let _ = fs::remove_file(&path);
-            needed.extend(change.needs);
         }
-        lock.save(&self.paths.instance(&instance.id))?;
-        let label = if count == 1 {
-            "Updated 1 file".to_string()
-        } else {
-            format!("Updated {count} files")
-        };
-        let mark = self.trail(&instance.id).mark(&label, WaymarkKind::Update)?;
-
-        // An older or newer version can need something the last one didn't.
-        let have = installed_keys(&lock, ContentKind::Mod, None);
-        for project in needed
-            .iter()
-            .filter(|project| !have.contains(&format!("modrinth:{project}")))
-        {
-            let wanted = Wanted {
-                source: ContentSource::Modrinth,
-                project,
-                kind: ContentKind::Mod,
-                version: None,
-                world: None,
-            };
-            self.install_planned(instance, &wanted, task).await?;
-        }
-        Ok(mark)
+        Ok(())
     }
 
     /// Copies files from the computer into an instance, as one waymark.
@@ -1126,6 +1266,20 @@ impl Core {
         };
         self.trail(id).mark(&label, WaymarkKind::Install)
     }
+}
+
+fn downloads(planned: &[Planned], staged: &std::path::Path) -> Result<Vec<Fetch>> {
+    planned
+        .iter()
+        .map(|plan| {
+            Ok(Fetch {
+                url: plan.url.clone(),
+                dest: staged.join(plain_name(&plan.file)?),
+                hash: plan.hash.clone(),
+                size: Some(plan.size),
+            })
+        })
+        .collect()
 }
 
 fn manual_download(project: &curseforge::Mod) -> Error {
@@ -1228,6 +1382,37 @@ mod tests {
             assert!(known.iter().any(|found| found == key), "{key} in {known:?}");
         }
         assert!(!known.iter().any(|found| found == "resourcepack:sodium"));
+    }
+
+    #[test]
+    fn a_store_s_file_name_can_t_be_a_path() {
+        assert_eq!(plain_name("sodium-0.6.jar").unwrap(), "sodium-0.6.jar");
+        for bad in ["../x.jar", "a/b.jar", "a\\b.jar", "C:\\x.jar", ""] {
+            assert!(plain_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mods_stay_as_they_are_while_the_instance_is_in_use() {
+        let (_dir, core, id) = core_with(vec![locked("sodium", Origin::Manual)]);
+        let hash = "sodium-hash";
+        let using = core.claim(&id).unwrap();
+        assert!(core.remove_mod(&id, hash).is_err());
+        assert!(core.set_mod_enabled(&id, hash, false).is_err());
+        assert_eq!(core.lockfile(&id).unwrap().mods.len(), 1);
+        drop(using);
+        core.remove_mod(&id, hash).unwrap();
+    }
+
+    #[test]
+    fn a_mod_that_can_t_be_deleted_stays_on_the_list() {
+        let (_dir, core, id) = core_with(vec![locked("sodium", Origin::Manual)]);
+        // A folder in its place can't be deleted as a file, on any system.
+        let jar = core.paths.game(&id).join("mods/sodium.jar");
+        fs::remove_file(&jar).unwrap();
+        fs::create_dir(&jar).unwrap();
+        assert!(core.remove_mod(&id, "sodium-hash").is_err());
+        assert_eq!(core.lockfile(&id).unwrap().mods[0].name, "sodium");
     }
 
     #[test]

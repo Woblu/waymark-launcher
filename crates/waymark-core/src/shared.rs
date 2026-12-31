@@ -94,7 +94,7 @@ impl Core {
         if !SHAREABLE.contains(&folder) {
             return Err(Error::Other(format!("{folder} can't be shared")));
         }
-        if self.game_running(id) {
+        if self.in_use(id) {
             return Err(Error::Other(
                 "close the game before changing shared folders".into(),
             ));
@@ -125,7 +125,7 @@ impl Core {
 
     /// Copies game options and keybinds from one instance to another.
     pub fn copy_settings(&self, from: &str, to: &str) -> Result<Option<WaymarkSummary>> {
-        if self.game_running(to) {
+        if self.in_use(to) {
             return Err(Error::Other(
                 "close the game before copying settings".into(),
             ));

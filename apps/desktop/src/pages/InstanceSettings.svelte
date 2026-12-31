@@ -49,11 +49,56 @@
       .map((line) => [line.slice(0, line.indexOf('=')).trim(), line.slice(line.indexOf('=') + 1)]);
   }
 
+  /** What each field shows for an instance. */
+  const shows = (from: LibraryEntry) => ({
+    name: from.name,
+    memory: from.memoryMb ?? 4096,
+    useDefaultMemory: (from.memoryMb ?? null) === null,
+    javaPath: from.javaPath ?? '',
+    jvmArgs: (from.jvmArgs ?? []).join(' '),
+    width: from.width ? String(from.width) : '',
+    height: from.height ? String(from.height) : '',
+    fullscreen: from.fullscreen ?? false,
+    env: (from.env ?? []).map(([key, value]) => `${key}=${value}`).join('\n'),
+    preLaunch: from.preLaunch ?? '',
+    wrapper: from.wrapper ?? '',
+    postExit: from.postExit ?? '',
+    keepOwn: from.keepsOwnSettings ?? false,
+  });
+
+  /**
+   * Takes what's saved as the new starting point. Fields the player hasn't touched
+   * show it too: left on the old value, they'd look like edits and undo it on the next save.
+   */
+  function rebase(id: string) {
+    const saved = app.library.find((other) => other.id === id);
+    if (!saved) return;
+    const [was, now] = [shows(base), shows(saved)];
+    base = saved;
+    const settled = values() === savedValues;
+    if (name === was.name) name = now.name;
+    if (useDefaultMemory === was.useDefaultMemory && (useDefaultMemory || memory === was.memory)) {
+      useDefaultMemory = now.useDefaultMemory;
+      memory = now.memory;
+    }
+    if (javaPath === was.javaPath) javaPath = now.javaPath;
+    if (jvmArgs === was.jvmArgs) jvmArgs = now.jvmArgs;
+    if (width === was.width) width = now.width;
+    if (height === was.height) height = now.height;
+    if (fullscreen === was.fullscreen) fullscreen = now.fullscreen;
+    if (env === was.env) env = now.env;
+    if (preLaunch === was.preLaunch) preLaunch = now.preLaunch;
+    if (wrapper === was.wrapper) wrapper = now.wrapper;
+    if (postExit === was.postExit) postExit = now.postExit;
+    if (keepOwn === was.keepOwn) keepOwn = now.keepOwn;
+    if (settled) savedValues = values();
+  }
+
   async function unlink() {
     try {
       await api.updateInstance(entry.id, { server: null });
       await app.refresh();
-      base = app.library.find((other) => other.id === entry.id) ?? base;
+      rebase(entry.id);
       app.toast('good', 'Server unlinked');
     } catch (error) {
       app.fail(error, 'Could not save');
@@ -114,19 +159,20 @@
         },
       });
       await app.refresh();
-      base = app.library.find((other) => other.id === id) ?? base;
       savedValues = snapshot;
+      rebase(id);
       app.toast('good', 'Settings saved');
     } catch (error) {
       app.fail(error, 'Could not save');
     }
   }
 
-  async function setShared(folder: string, on: boolean) {
+  async function setShared(folder: string, box: HTMLInputElement) {
     try {
-      await api.setFolderShared(entry.id, folder, on);
+      await api.setFolderShared(entry.id, folder, box.checked);
       await app.refresh();
     } catch (error) {
+      box.checked = shared.has(folder);
       app.fail(error, 'Could not change that folder');
     }
   }
@@ -357,7 +403,7 @@
       <div class="lone">
         {#each FOLDERS as folder (folder.id)}
           <label class="check">
-            <input type="checkbox" checked={shared.has(folder.id)} onchange={(event) => setShared(folder.id, event.currentTarget.checked)} />
+            <input type="checkbox" checked={shared.has(folder.id)} onchange={(event) => setShared(folder.id, event.currentTarget)} />
             {folder.label}
           </label>
         {/each}

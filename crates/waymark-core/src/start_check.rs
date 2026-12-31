@@ -166,11 +166,17 @@ mod check {
                     // Anything the player did during the check is newer than the
                     // update, and undoing it behind their back would be worse.
                     let newest = trail.list()?.last().map(|mark| mark.id.clone());
-                    if newest.as_deref() == update {
-                        trail.restore(before)?;
-                        StartCheck::Undone { reason }
-                    } else {
-                        StartCheck::Failed { reason }
+                    if newest.as_deref() != update {
+                        return Ok(StartCheck::Failed { reason });
+                    }
+                    // That the update broke the game is the news, even if undoing
+                    // it didn't work.
+                    match trail.restore(before) {
+                        Ok(_) => StartCheck::Undone { reason },
+                        Err(error) => {
+                            tracing::warn!(%error, "could not undo an update that failed its check");
+                            StartCheck::Failed { reason }
+                        }
                     }
                 }
             })
@@ -218,13 +224,19 @@ mod check {
                 let text = tail.read(&log).unwrap_or_default();
                 if let Some(line) = broken_line(&text) {
                     game.stop();
-                    return Ok(Outcome::Failed(line));
+                    let whole = std::fs::read(&log).unwrap_or_default();
+                    let found = crash::analyze(&String::from_utf8_lossy(&whole));
+                    return Ok(if crash::blames_driver(&found) {
+                        Outcome::Unexplained
+                    } else {
+                        Outcome::Failed(line)
+                    });
                 }
                 if loaded.is_none() && LOADED.iter().any(|line| text.contains(line)) {
                     loaded = Some(Instant::now());
                 }
                 if game.exited() {
-                    return Ok(match reason_for(&game_dir, began) {
+                    return Ok(match crash::reason(&game_dir, began) {
                         Some(reason) => Outcome::Failed(reason),
                         None => Outcome::Unexplained,
                     });
@@ -253,13 +265,6 @@ mod check {
             .split_once("Exception: ")
             .map_or(line, |(_, rest)| rest);
         Some(line.trim().to_string())
-    }
-
-    fn reason_for(game_dir: &Path, began: SystemTime) -> Option<String> {
-        crash::inspect(game_dir, began)
-            .findings
-            .first()
-            .map(|finding| finding.title.clone())
     }
 
     #[cfg(test)]
@@ -307,7 +312,7 @@ impl Core {
     /// settings allow it. Signing in is needed like any launch, so there's no way
     /// around owning the game here.
     pub async fn check_start(&self, id: &str) -> Result<StartCheck> {
-        let busy = self.game_running(id)
+        let busy = self.in_use(id)
             || self
                 .checks
                 .lock()
@@ -328,7 +333,7 @@ impl Core {
     }
 
     /// Playing comes first, so pressing Play ends a check rather than waiting for it.
-    pub(crate) async fn cancel_check(&self, id: &str) {
+    pub async fn cancel_check(&self, id: &str) {
         let running = |core: &Core| {
             core.checks
                 .lock()

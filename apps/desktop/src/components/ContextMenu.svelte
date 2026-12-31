@@ -55,7 +55,7 @@
 
 {#if menu}
   <div class="menu" role="menu" tabindex="-1" bind:this={element} style:left="{left}px" style:top="{top}px" onkeydown={move}>
-    {#each menu.items as item (item.label)}
+    {#each menu.items as item}
       <button role="menuitem" class:danger={item.danger} onclick={() => { close(); item.run(); }}>{item.label}</button>
     {/each}
   </div>

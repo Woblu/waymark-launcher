@@ -11,7 +11,7 @@ use crate::external::copy_game_dir;
 use crate::lock::{LOCK_FILE, Loader, LoaderKind, Lockfile};
 use crate::waymarks::{Trail, WaymarkKind};
 
-const INSTANCE_FILE: &str = "instance.toml";
+pub(crate) const INSTANCE_FILE: &str = "instance.toml";
 /// An instance's own picture, when the player has chosen one.
 pub const ICON_FILE: &str = "icon.png";
 /// What `icon` holds when that picture is in use, since it isn't a web address.
@@ -194,11 +194,12 @@ impl Core {
             .lock()
             .expect("check list poisoned")
             .contains_key(id);
-        if self.game_running(id) || checking {
+        if checking {
             return Err(Error::Other(
                 "Close the game first. Its files can't change while it's running.".into(),
             ));
         }
+        let _claim = self.claim(id)?;
         self.trail(id).restore(waymark)
     }
 
@@ -321,7 +322,7 @@ impl Core {
     /// shared through the store, so a copy costs almost no disk space.
     pub fn copy_instance(&self, id: &str, name: &str, worlds: bool) -> Result<Instance> {
         let source = self.instance(id)?;
-        if self.game_running(id) {
+        if self.in_use(id) {
             return Err(Error::Other(
                 "close the game before copying this instance".into(),
             ));
@@ -356,7 +357,14 @@ impl Core {
         if !worlds {
             skip.push("saves");
         }
-        copy_game_dir(self, &from.join("game"), &to.join("game"), &skip, task)?;
+        copy_game_dir(
+            self,
+            &from.join("game"),
+            &to.join("game"),
+            &skip,
+            false,
+            task,
+        )?;
         for file in [LOCK_FILE, ICON_FILE, crate::packs::PACK_STATE] {
             if from.join(file).is_file() {
                 if let Some(parent) = to.join(file).parent() {
@@ -436,7 +444,7 @@ impl Core {
 
     /// Moves an instance to the trash, where it can be restored for 30 days.
     pub fn delete_instance(&self, id: &str) -> Result<crate::trash::Trashed> {
-        if self.game_running(id) {
+        if self.in_use(id) {
             return Err(Error::Other(
                 "close the game before deleting this instance".into(),
             ));
@@ -456,6 +464,40 @@ mod tests {
     use super::*;
 
     use crate::lock::Loader;
+
+    #[test]
+    fn going_back_brings_back_the_loader_and_pack_version_too() {
+        let (_dir, core) = core();
+        let loader = |version: &str| Loader {
+            kind: LoaderKind::NeoForge,
+            version: Some(version.into()),
+        };
+        let mut instance = core
+            .register_instance("Pack", "1.21.1", loader("1"), "neoforge-1".into(), None)
+            .unwrap();
+        let id = instance.id.clone();
+        let pack = core.paths.instance(&id).join(crate::packs::PACK_STATE);
+        fs::create_dir_all(pack.parent().unwrap()).unwrap();
+        fs::write(&pack, br#"{"v":1}"#).unwrap();
+        let trail = core.trail(&id);
+        let before = trail.mark("v1", WaymarkKind::Created).unwrap().unwrap();
+
+        // An update that only moves the loader still counts as a change.
+        instance.loader = loader("2");
+        instance.version_id = "neoforge-2".into();
+        core.save_instance(&instance).unwrap();
+        fs::write(&pack, br#"{"v":2}"#).unwrap();
+        let update = trail.mark("v2", WaymarkKind::Update).unwrap().unwrap();
+
+        core.return_to_waymark(&id, &before.id).unwrap();
+        let back = core.instance(&id).unwrap();
+        assert_eq!(back.version_id, "neoforge-1");
+        assert_eq!(back.loader, loader("1"));
+        assert_eq!(fs::read(&pack).unwrap(), br#"{"v":1}"#);
+
+        core.return_to_waymark(&id, &update.id).unwrap();
+        assert_eq!(core.instance(&id).unwrap().version_id, "neoforge-2");
+    }
 
     fn core() -> (tempfile::TempDir, Core) {
         let dir = tempfile::tempdir().unwrap();

@@ -147,6 +147,8 @@ pub struct ServerInstance {
     pub updated: bool,
     /// Files a pack wanted that have to be downloaded by hand.
     pub manual: Vec<ManualFile>,
+    /// Program files its pack carries itself, for the player to look at first.
+    pub unverified: Vec<String>,
 }
 
 /// A listed server the player kept for later.
@@ -546,16 +548,19 @@ impl Core {
                 project, version, ..
             } => {
                 if let Some(instance) = linked {
-                    let mut updated = false;
+                    let mut report = None;
                     if self.pack_version_id(&instance.id).as_deref() != Some(version.as_str()) {
-                        self.update_pack_to(&instance.id, version).await?;
-                        updated = true;
+                        report = Some(self.update_pack_to(&instance.id, version).await?);
                     }
                     let instance = self.instance(&instance.id)?;
                     return self
                         .relink(instance, link, false, Vec::new())
                         .map(|mut ready| {
-                            ready.updated = updated;
+                            if let Some(report) = report {
+                                ready.updated = true;
+                                ready.manual = report.manual;
+                                ready.unverified = report.unverified;
+                            }
                             ready
                         });
                 }
@@ -563,7 +568,9 @@ impl Core {
                 let mut instance = installed.instance;
                 instance.name = server.name.clone();
                 self.save_instance(&instance)?;
-                self.relink(instance, link, true, installed.manual)
+                let mut ready = self.relink(instance, link, true, installed.manual)?;
+                ready.unverified = installed.unverified;
+                Ok(ready)
             }
         }
     }
@@ -598,6 +605,7 @@ impl Core {
             created,
             updated: false,
             manual,
+            unverified: Vec::new(),
         })
     }
 

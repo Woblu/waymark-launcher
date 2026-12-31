@@ -1,6 +1,6 @@
 # Waymark Launcher
 
-A launcher for Minecraft: Java Edition that keeps a history of every instance. Each change to an instance's mods and config files leaves a waymark you can go back to, so a bad mod update can be undone. Worlds aren't part of waymarks.
+A launcher for Minecraft: Java Edition that keeps a history of every instance. Each change to an instance's mods and config files leaves a waymark you can go back to, so a bad mod update can be undone. Worlds aren't part of waymarks. They're backed up instead, the first time you play after your mods change.
 
 Download it from [waymark-launcher.vercel.app](https://waymark-launcher.vercel.app) or the [latest release](https://github.com/Woblu/waymark-launcher/releases/latest). [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
 
@@ -14,7 +14,7 @@ Waymark Launcher was started in October 2026 and has one maintainer, Woblu. It's
 
 Waymark Launcher is written with a lot of help from Claude, an AI model made by Anthropic. Woblu decides what goes in and tests each release on Windows and Linux before publishing it. What backs that up:
 
-- The core has over 360 unit tests (`cargo test -p waymark-core`), and an end-to-end test drives the real app like a player would. Both are described below.
+- The core has over 400 unit tests (`cargo test -p waymark-core`), and an end-to-end test drives the real app like a player would. Both are described below.
 - Releases are built by GitHub Actions from this repository, and each one lists every file's hash in `SHA256SUMS.txt`.
 - [docs/SPEEDRUNNING.md](docs/SPEEDRUNNING.md) lists everything a launch adds to the game's command line, with links to the code.
 
@@ -22,7 +22,7 @@ Waymark Launcher is written with a lot of help from Claude, an AI model made by 
 
 - **You need to own the game.** Playing needs a Microsoft account whose ownership of Minecraft was confirmed with Mojang. Without a connection, an account confirmed in the last 30 days can still play (`may_play_offline` in [`auth.rs`](crates/waymark-core/src/auth.rs)). There's no username-only mode.
 - **Game files come from Mojang.** Waymark Launcher doesn't host or redistribute them. Builds Mojang doesn't list come from Omniarchive and BetaCraft, pinned by hash in [`old-versions.json`](crates/waymark-core/data/old-versions.json).
-- **Deleting isn't instant.** Deleted instances and worlds go to a trash folder for 30 days.
+- **Deleting isn't instant.** Deleted instances, worlds and world backups go to a trash folder for 30 days.
 - **You can see what it runs.** An instance's settings, under Launching, show the full command Play runs. From a terminal, `waymark command <instance>` prints the same. The [privacy policy](https://waymark-launcher.vercel.app/privacy) lists every service it connects to.
 
 ## What's here
@@ -37,7 +37,7 @@ Waymark Launcher is written with a lot of help from Claude, an AI model made by 
 
 ## How it works
 
-An instance is a lockfile (`waymark.lock`) plus files in a content-addressed store, where every file is kept once under its BLAKE3 hash. A waymark is a small snapshot pointing into that store, which is why they're cheap to take and quick to return to. Worlds aren't tracked, because they change constantly and need their own backups.
+An instance is a lockfile (`waymark.lock`) plus files in a content-addressed store, where every file is kept once under its BLAKE3 hash. A waymark is a small snapshot pointing into that store, which is why they're cheap to take and quick to return to. Worlds aren't tracked, because they change constantly. They get backups of their own: before an instance is first played with different mods, its three latest worlds are zipped into its `backups` folder ([`backups.rs`](crates/waymark-core/src/backups.rs)). The last three automatic backups of each world are kept, and Settings can turn this off.
 
 ## Developing
 
@@ -61,7 +61,7 @@ The launcher writes its own log to `logs/launcher.log` in the data folder (two f
 
 ## End-to-end test
 
-`apps/desktop/e2e/run.mjs` drives the real app like a player: it creates an instance, adds mods, rolls back, launches the game, runs a crash search, imports, installs a pack and deletes, then checks each result on disk. It fails on any console error or security policy violation. It opens a Minecraft window during the launch step.
+`apps/desktop/e2e/run.mjs` drives the real app like a player: it creates an instance, adds mods, rolls back, launches the game, runs a crash search, imports, installs a pack and deletes, then checks each result on disk. It fails on any console error or security policy violation. It opens a Minecraft window during the launch step, which needs a signed-in account. Set `E2E_NO_GAME=1` to leave out the parts that start the game.
 
 ```powershell
 cd apps/desktop

@@ -133,7 +133,7 @@ impl Core {
                 // Already there, from an earlier list or as another starter's dependency.
                 Ok(found) if found.is_empty() => {}
                 Ok(found) => {
-                    already.extend(found.iter().map(|p| p.project_key.clone()));
+                    already.extend(found.iter().flat_map(Planned::keys));
                     planned.extend(found);
                     result.added.push(starter.title.clone());
                 }

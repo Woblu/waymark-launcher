@@ -144,6 +144,8 @@ export function renderRich(source: string, format: RichFormat, base: string): Do
     ALLOW_ARIA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });
+  // Something that can't be parsed at all shows as nothing.
+  if (!root) return document.createDocumentFragment();
   finish(root, base);
   return root;
 }

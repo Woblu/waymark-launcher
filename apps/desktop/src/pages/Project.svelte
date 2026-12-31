@@ -155,6 +155,8 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
+    // Escape belongs to a dialog over the page while there is one.
+    if (document.querySelector('[aria-modal="true"]')) return;
     const back = event.key === 'Escape' || (event.altKey && event.key === 'ArrowLeft');
     if (back && !viewing) app.closeProject();
   }
@@ -265,7 +267,7 @@
         {#if local.links.length}
           <section>
             <h2>Links</h2>
-            {#each local.links as link (link.url)}
+            {#each local.links as link}
               <button class="link" title={link.url} onclick={() => openExternal(link.url)}>{link.label} <ExternalLink size={12} /></button>
             {/each}
           </section>
@@ -299,7 +301,7 @@
           {/if}
         {:else if tab === 'gallery'}
           <ul class="gallery">
-            {#each page.gallery as shot, index (shot.url)}
+            {#each page.gallery as shot, index}
               <li>
                 <button class="focus-inset" aria-label={shot.title ?? `Image ${index + 1}`} onclick={() => (viewing = { shots: page!.gallery, start: index })}>
                   <img src={shot.url} alt="" loading="lazy" referrerpolicy="no-referrer" />

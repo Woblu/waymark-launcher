@@ -5,31 +5,30 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use fastnbt::Value;
 use flate2::read::GzDecoder;
+use hickory_resolver::proto::rr::RData;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use walkdir::WalkDir;
-use zip::ZipWriter;
-use zip::write::SimpleFileOptions;
 
 use crate::Core;
 use crate::error::{Error, Result};
 use crate::install::safe_relative;
 
-const LEVEL_FILE: &str = "level.dat";
+pub(crate) const LEVEL_FILE: &str = "level.dat";
 const SERVERS_FILE: &str = "servers.dat";
 const DEFAULT_PORT: u16 = 25565;
 const PING_TIMEOUT: Duration = Duration::from_secs(4);
 /// More than any real status reply, so a bad server can't exhaust memory.
 const MAX_STATUS_BYTES: usize = 1 << 20;
+/// Far more than any real `level.dat` holds, so a damaged one can't fill memory.
+const MAX_LEVEL_BYTES: u64 = 256 << 20;
 /// Any protocol number works for a status request.
 const STATUS_PROTOCOL: i32 = -1;
 const STATUS_STATE: i32 = 1;
@@ -42,17 +41,26 @@ struct LevelFile {
 }
 
 #[derive(Default, Deserialize)]
-struct LevelData {
+pub(crate) struct LevelData {
     #[serde(rename = "LevelName", default)]
-    name: Option<String>,
+    pub(crate) name: Option<String>,
     #[serde(rename = "LastPlayed", default)]
     last_played: Option<i64>,
     #[serde(rename = "GameType", default)]
     game_type: Option<i32>,
     #[serde(default)]
     hardcore: Option<i8>,
+    /// Where 26.1 and newer keep `hardcore`.
+    #[serde(default)]
+    difficulty_settings: Option<DifficultySettings>,
     #[serde(rename = "Version", default)]
     version: Option<LevelVersion>,
+}
+
+#[derive(Deserialize)]
+struct DifficultySettings {
+    #[serde(default)]
+    hardcore: Option<i8>,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +119,9 @@ pub struct ServerStatus {
     pub latency_ms: Option<u32>,
     pub icon: Option<String>,
 }
+
+/// One entry of `servers.dat`, with whatever fields the game or a mod put there.
+pub(crate) type ServerFields = HashMap<String, Value>;
 
 /// Where to go straight after launching.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -179,29 +190,41 @@ fn mode_name(game_type: Option<i32>, hardcore: bool) -> &'static str {
     }
 }
 
-fn read_level(path: &Path) -> Option<LevelData> {
-    let bytes = fs::read(path).ok()?;
+/// Reads a gzipped `level.dat`, from a world or from inside a backup.
+pub(crate) fn level_from(file: impl Read) -> Option<LevelData> {
     let mut text = Vec::new();
-    GzDecoder::new(&bytes[..]).read_to_end(&mut text).ok()?;
+    GzDecoder::new(file)
+        .take(MAX_LEVEL_BYTES)
+        .read_to_end(&mut text)
+        .ok()?;
     fastnbt::from_bytes::<LevelFile>(&text)
         .ok()
         .map(|file| file.data)
 }
 
-fn read_world(folder: &Path) -> Option<World> {
+pub(crate) fn read_world(folder: &Path) -> Option<World> {
     let level = folder.join(LEVEL_FILE);
     if !level.is_file() {
         return None;
     }
     let name = folder.file_name()?.to_string_lossy().into_owned();
-    let data = read_level(&level).unwrap_or_default();
+    let data = fs::read(&level)
+        .ok()
+        .and_then(|bytes| level_from(&bytes[..]))
+        .unwrap_or_default();
+    let hardcore = data
+        .difficulty_settings
+        .and_then(|settings| settings.hardcore)
+        .or(data.hardcore)
+        .unwrap_or(0)
+        != 0;
     Some(World {
         name: data
             .name
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| name.clone()),
         last_played: data.last_played.filter(|at| *at > 0),
-        mode: mode_name(data.game_type, data.hardcore.unwrap_or(0) != 0),
+        mode: mode_name(data.game_type, hardcore),
         version: data.version.and_then(|v| v.name),
         has_icon: folder.join("icon.png").is_file(),
         folder: name,
@@ -212,7 +235,7 @@ fn newest_first(worlds: &mut [World]) {
     worlds.sort_by_key(|world| std::cmp::Reverse(world.last_played.unwrap_or(0)));
 }
 
-fn read_servers(path: &Path) -> Result<Vec<HashMap<String, Value>>> {
+pub(crate) fn read_servers(path: &Path) -> Result<Vec<HashMap<String, Value>>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -238,7 +261,7 @@ fn read_servers(path: &Path) -> Result<Vec<HashMap<String, Value>>> {
         .collect())
 }
 
-fn write_servers(path: &Path, servers: Vec<HashMap<String, Value>>) -> Result<()> {
+pub(crate) fn write_servers(path: &Path, servers: Vec<HashMap<String, Value>>) -> Result<()> {
     let list = Value::List(servers.into_iter().map(Value::Compound).collect());
     let root = Value::Compound(HashMap::from([("servers".to_string(), list)]));
     let bytes = fastnbt::to_bytes(&root)
@@ -258,6 +281,59 @@ fn text_field(fields: &HashMap<String, Value>, name: &str) -> Option<String> {
 
 fn is_hidden(fields: &HashMap<String, Value>) -> bool {
     matches!(fields.get("hidden"), Some(Value::Byte(1)))
+}
+
+/// Makes the change that turned `before` into `after` to another copy of the list,
+/// which may hold servers this one doesn't.
+pub(crate) fn carry_over(
+    before: &[ServerFields],
+    after: &[ServerFields],
+    other: &mut Vec<ServerFields>,
+) {
+    let same = |a: &ServerFields, b: &ServerFields| {
+        text_field(a, "name") == text_field(b, "name") && text_field(a, "ip") == text_field(b, "ip")
+    };
+    let missing_from = |list: &[ServerFields], server: &ServerFields| {
+        !list.iter().any(|listed| same(listed, server))
+    };
+    let mut fresh = after
+        .iter()
+        .filter(|server| missing_from(before, server))
+        .cloned()
+        .collect::<std::collections::VecDeque<_>>();
+    for gone in before.iter().filter(|server| missing_from(after, server)) {
+        let Some(at) = other.iter().position(|server| same(server, gone)) else {
+            continue;
+        };
+        match fresh.pop_front() {
+            Some(edited) => other[at] = edited,
+            None => {
+                other.remove(at);
+            }
+        }
+    }
+    for server in fresh {
+        if missing_from(other, &server) {
+            other.push(server);
+        }
+    }
+}
+
+/// Adds the servers in `mine` whose address `list` doesn't have, and says whether
+/// there were any.
+pub(crate) fn add_missing_servers(list: &mut Vec<ServerFields>, mine: Vec<ServerFields>) -> bool {
+    let address =
+        |server: &ServerFields| text_field(server, "ip").map(|ip| ip.trim().to_ascii_lowercase());
+    let had = list.len();
+    for server in mine {
+        let known = list
+            .iter()
+            .any(|listed| address(listed) == address(&server));
+        if !known && !is_hidden(&server) {
+            list.push(server);
+        }
+    }
+    list.len() > had
 }
 
 fn new_server(name: &str, address: &str) -> HashMap<String, Value> {
@@ -384,26 +460,28 @@ async fn resolve(host: &str, port: u16) -> (String, u16) {
     if port != DEFAULT_PORT || host.parse::<std::net::IpAddr>().is_ok() {
         return (host.to_string(), port);
     }
-    let Ok(builder) = hickory_resolver::TokioResolver::builder_tokio() else {
-        return (host.to_string(), port);
-    };
+    srv_target(host)
+        .await
+        .unwrap_or_else(|| (host.to_string(), port))
+}
+
+async fn srv_target(host: &str) -> Option<(String, u16)> {
+    let resolver = hickory_resolver::TokioResolver::builder_tokio()
+        .ok()?
+        .build()
+        .ok()?;
     let name = format!("_minecraft._tcp.{host}.");
-    match builder.build().srv_lookup(name).await {
-        Ok(found) => found.iter().next().map_or_else(
-            || (host.to_string(), port),
-            |record| {
-                (
-                    record
-                        .target()
-                        .to_string()
-                        .trim_end_matches('.')
-                        .to_string(),
-                    record.port(),
-                )
-            },
-        ),
-        Err(_) => (host.to_string(), port),
-    }
+    let found = resolver.srv_lookup(name).await.ok()?;
+    found
+        .answers()
+        .iter()
+        .find_map(|record| match &record.data {
+            RData::SRV(srv) => Some((
+                srv.target.to_string().trim_end_matches('.').to_string(),
+                srv.port,
+            )),
+            _ => None,
+        })
 }
 
 async fn ping(host: &str, port: u16) -> Result<ServerStatus> {
@@ -465,7 +543,7 @@ impl Core {
         Ok(recent)
     }
 
-    fn world_path(&self, id: &str, folder: &str) -> Result<std::path::PathBuf> {
+    pub(crate) fn world_path(&self, id: &str, folder: &str) -> Result<std::path::PathBuf> {
         if safe_relative(folder)?.components().count() != 1 {
             return Err(Error::NotFound(format!("the world {folder}")));
         }
@@ -477,7 +555,7 @@ impl Core {
     }
 
     pub fn delete_world(&self, id: &str, folder: &str) -> Result<crate::trash::Trashed> {
-        if self.game_running(id) {
+        if self.in_use(id) {
             return Err(Error::Other(
                 "close the game before deleting a world".into(),
             ));
@@ -485,42 +563,6 @@ impl Core {
         let path = self.world_path(id, folder)?;
         let name = read_world(&path).map_or_else(|| folder.to_string(), |world| world.name);
         self.send_to_trash(&path, crate::trash::TrashKind::World, &name, Some(id))
-    }
-
-    /// Zips a world beside the instance's game files, in a `backups` folder.
-    pub fn back_up_world(&self, id: &str, folder: &str) -> Result<std::path::PathBuf> {
-        let world = self.world_path(id, folder)?;
-        let backups = self.paths.game(id).join("backups");
-        fs::create_dir_all(&backups)?;
-        let stamp = OffsetDateTime::now_utc().unix_timestamp();
-        let target = backups.join(format!("{folder}-{stamp}.zip"));
-        let part = target.with_extension("zip.part");
-
-        let mut zip = ZipWriter::new(fs::File::create(&part)?);
-        let options = SimpleFileOptions::default();
-        for entry in WalkDir::new(&world)
-            .into_iter()
-            .filter_map(std::result::Result::ok)
-        {
-            // The game holds this one open, and a world opens fine without it.
-            if entry.file_name() == "session.lock" || !entry.file_type().is_file() {
-                continue;
-            }
-            let relative = entry
-                .path()
-                .strip_prefix(&world)
-                .map_err(|e| Error::Other(e.to_string()))?;
-            let name = Path::new(folder)
-                .join(relative)
-                .to_string_lossy()
-                .replace('\\', "/");
-            zip.start_file(name, options)
-                .map_err(|e| Error::Other(e.to_string()))?;
-            zip.write_all(&fs::read(entry.path())?)?;
-        }
-        zip.finish().map_err(|e| Error::Other(e.to_string()))?;
-        fs::rename(part, &target)?;
-        Ok(backups)
     }
 
     pub fn servers(&self, id: &str) -> Result<Vec<SavedServer>> {
@@ -544,15 +586,18 @@ impl Core {
         id: &str,
         change: impl FnOnce(&mut Vec<HashMap<String, Value>>) -> Result<()>,
     ) -> Result<Vec<SavedServer>> {
-        if self.game_running(id) {
+        if self.in_use(id) {
             return Err(Error::Other(
                 "close the game before changing the server list".into(),
             ));
         }
         let path = self.paths.game(id).join(SERVERS_FILE);
-        let mut list = read_servers(&path)?;
+        let before = read_servers(&path)?;
+        let old = fs::read(&path).ok();
+        let mut list = before.clone();
         change(&mut list)?;
-        write_servers(&path, list)?;
+        write_servers(&path, list.clone())?;
+        self.share_server_change(id, old.as_deref(), &before, &list)?;
         self.servers(id)
     }
 
@@ -639,9 +684,10 @@ impl Core {
 
 /// Used by tests and by anything that needs a `level.dat` of its own.
 #[cfg(test)]
-fn gzip_level(name: &str) -> Vec<u8> {
+pub(crate) fn gzip_level(name: &str) -> Vec<u8> {
     use flate2::Compression;
     use flate2::write::GzEncoder;
+    use std::io::Write;
     let data = HashMap::from([
         ("LevelName".to_string(), Value::String(name.to_string())),
         ("LastPlayed".to_string(), Value::Long(1_700_000_000_000)),
@@ -709,6 +755,47 @@ mod tests {
         let worlds = core.worlds(&id).unwrap().worlds;
         assert_eq!(worlds.len(), 1);
         assert_eq!(worlds[0].name, "Broken");
+    }
+
+    #[test]
+    fn hardcore_is_found_where_new_versions_keep_it() {
+        let level = |fields: Vec<(&str, Value)>| {
+            let data = fields
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect();
+            let root =
+                Value::Compound(HashMap::from([("Data".to_string(), Value::Compound(data))]));
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::Write::write_all(&mut encoder, &fastnbt::to_bytes(&root).unwrap()).unwrap();
+            encoder.finish().unwrap()
+        };
+        let settings = |hardcore| {
+            Value::Compound(HashMap::from([
+                ("difficulty".to_string(), Value::String("hard".into())),
+                ("hardcore".to_string(), Value::Byte(hardcore)),
+            ]))
+        };
+        let (_dir, core, id) = setup();
+        for (folder, bytes, mode) in [
+            ("old", level(vec![("hardcore", Value::Byte(1))]), "Hardcore"),
+            (
+                "new",
+                level(vec![("difficulty_settings", settings(1))]),
+                "Hardcore",
+            ),
+            (
+                "easy",
+                level(vec![("difficulty_settings", settings(0))]),
+                "Survival",
+            ),
+        ] {
+            let path = core.paths.game(&id).join("saves").join(folder);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join(LEVEL_FILE), bytes).unwrap();
+            assert_eq!(read_world(&path).unwrap().mode, mode, "{folder}");
+        }
     }
 
     #[test]
@@ -834,6 +921,15 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "looks up a real server's address"]
+    async fn a_server_behind_an_srv_record_is_found() {
+        let (host, port) = srv_target("hypixel.net").await.unwrap();
+        assert!(host.contains('.') && !host.ends_with('.'), "{host}");
+        assert_ne!(port, 0);
+        assert_eq!(srv_target("example.com").await, None);
+    }
+
+    #[tokio::test]
     async fn pings_a_real_socket_speaking_the_protocol() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -861,39 +957,6 @@ mod tests {
         drop(listener);
         let status = core.server_status(&format!("127.0.0.1:{port}")).await;
         assert!(!status.online);
-    }
-
-    #[test]
-    fn a_backup_is_a_zip_of_the_world() {
-        let (_dir, core, id) = setup();
-        add_world(&core, &id, "Home", "Home");
-        let world = core.paths.game(&id).join("saves/Home");
-        fs::create_dir_all(world.join("region")).unwrap();
-        fs::write(world.join("region/r.0.0.mca"), b"chunks").unwrap();
-        fs::write(world.join("session.lock"), b"held").unwrap();
-
-        let folder = core.back_up_world(&id, "Home").unwrap();
-
-        let zip_path = fs::read_dir(folder)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let mut archive = zip::ZipArchive::new(fs::File::open(zip_path).unwrap()).unwrap();
-        let names: Vec<String> = archive
-            .file_names()
-            .filter_map(|name| Some(name.ok()?.into_owned()))
-            .collect();
-        assert!(names.contains(&"Home/region/r.0.0.mca".to_string()));
-        assert!(!names.iter().any(|name| name.contains("session.lock")));
-        let mut text = String::new();
-        archive
-            .by_name("Home/region/r.0.0.mca")
-            .unwrap()
-            .read_to_string(&mut text)
-            .unwrap();
-        assert_eq!(text, "chunks");
     }
 
     #[test]

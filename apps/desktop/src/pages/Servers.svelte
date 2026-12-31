@@ -55,7 +55,10 @@
   );
   const isKept = (id: string) => kept.some((server) => server.id === id);
 
+  let requestId = 0;
+
   async function run(number: number) {
+    const request = ++requestId;
     page = number;
     loading = true;
     try {
@@ -69,6 +72,7 @@
         offset: (number - 1) * PAGE_SIZE,
         limit: PAGE_SIZE,
       });
+      if (request !== requestId) return;
       servers = found.servers;
       total = found.total;
       // The browser preview opens the first server's page for screenshots.
@@ -77,6 +81,7 @@
       app.reached();
       results?.scrollTo({ top: 0 });
     } catch (error) {
+      if (request !== requestId) return;
       servers = [];
       total = 0;
       problem = explain(error);

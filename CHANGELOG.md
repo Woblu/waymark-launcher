@@ -2,6 +2,38 @@
 
 Every release of Waymark Launcher, newest first. Versions with a hyphen, like 0.5.0-beta.1, are betas that only reach players who turned on beta versions.
 
+## Unreleased
+
+### Added
+- World backups. The Worlds tab lists every backup of an instance's worlds, including ones the game made, and puts one back with Restore. The world it replaces goes to Recently deleted.
+- Worlds are backed up by themselves the first time you play after an instance's mods change, since opening a world without a mod can lose what that mod added. The three latest worlds are backed up, the last three automatic backups of each are kept, and Settings can turn it off under Updates.
+- Updating a mod also installs any new mods it needs.
+- A pack update that brings program files of its own asks you to look at them before anything runs, as installing a pack already did. So does joining a server that has a pack.
+
+### Changed
+- One thing at a time happens to an instance. Mods can't be switched, updated or removed while the game is running or starting, or during another change.
+- An update is only undone after a check when the game's own log shows why it failed. A graphics driver problem or a missing reason no longer undoes it.
+- Going back to a waymark also puts back the Minecraft and loader version the instance had then.
+- Quitting from the tray saves and closes a server you're hosting first.
+- Updating a hosted server after its Minecraft or loader version changed rebuilds it, and keeps its worlds, its configs and the mods you added.
+
+### Fixed
+- Updating a pack could delete a mod the pack still had, when the pack moved it between its own files and a store.
+- An update that failed halfway could leave an instance with some mods changed. Everything is downloaded first now, and a failed pack update is put back.
+- An interrupted Forge or NeoForge install stayed broken. It's done again the next time.
+- A pack or import that failed could leave a half-made instance in the library.
+- One damaged instance stopped the whole library from loading.
+- A server added in the game or in Waymark Launcher could be lost when servers are shared between instances.
+- Friends signed you out when the friends server had a problem or you were offline for a moment.
+- Closing one hosted server could cut friends off from another.
+- A crash could be explained with an old session's log.
+- Hardcore worlds from the newest Minecraft versions weren't shown as hardcore.
+- A switch stayed where you pressed it when the change behind it failed.
+- Saving an instance's settings twice could undo a change made somewhere else in between.
+- Copying or moving an instance to a group forgot what you typed if you switched to another window.
+- Pressing Play twice quickly showed an error.
+- Pages for some mods and servers didn't open when they listed the same link or picture twice.
+
 ## 0.5.0 (24 November 2026)
 
 Everything in 0.5.0-beta.1 below, and these.

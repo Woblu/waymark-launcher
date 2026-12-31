@@ -29,6 +29,9 @@
   let newGroup = $state('');
   let newTag = $state('');
 
+  /** The game holds its mods open, so they can't change under it. */
+  const running = $derived(app.entry(id)?.running ?? false);
+  const wait = $derived(running ? 'Close the game first.' : undefined);
   const ready = $derived(updates.filter((u) => !u.held));
   const held = $derived(updates.length - ready.length);
   const updatable = $derived(new Set(ready.map((u) => u.hash)));
@@ -115,15 +118,29 @@
     else app.openMod(id, mod);
   }
 
-  async function run(work: () => Promise<LockedMod[]>) {
+  /** Whether it worked. */
+  async function run(work: () => Promise<LockedMod[]>): Promise<boolean> {
     try {
       mods = await work();
+      return true;
     } catch (error) {
       app.fail(error);
+      return false;
     }
   }
 
-  const toggle = (mod: LockedMod, enabled: boolean) => run(() => api.setContentEnabled(id, 'mod', mod.hash, enabled));
+  // A switch moves when it's pressed, so it's put back if nothing changed.
+  async function toggle(mod: LockedMod, box: HTMLInputElement) {
+    if (!(await run(() => api.setContentEnabled(id, 'mod', mod.hash, box.checked)))) box.checked = mod.enabled;
+  }
+
+  async function toggleGroup(members: LockedMod[], box: HTMLInputElement) {
+    const on = members.filter((mod) => mod.enabled).length;
+    if (await setEnabled(members.map((mod) => mod.hash), box.checked)) return;
+    box.checked = on === members.length;
+    box.indeterminate = on > 0 && on < members.length;
+  }
+
   const setEnabled = (hashes: string[], enabled: boolean) => run(() => api.setModsEnabled(id, hashes, enabled));
 
   async function setGroup(group: string | null) {
@@ -209,9 +226,9 @@
         </form>
       {/if}
       <span class="spacer"></span>
-      <button class="btn" onclick={() => setEnabled(chosen, true)}>Turn on</button>
-      <button class="btn" onclick={() => setEnabled(chosen, false)}>Turn off</button>
-      <button class="btn danger" onclick={() => remove(chosen)}>Remove</button>
+      <button class="btn" disabled={running} title={wait} onclick={() => setEnabled(chosen, true)}>Turn on</button>
+      <button class="btn" disabled={running} title={wait} onclick={() => setEnabled(chosen, false)}>Turn off</button>
+      <button class="btn danger" disabled={running} title={wait} onclick={() => remove(chosen)}>Remove</button>
       <button class="btn" onclick={clearPicked}>Clear</button>
     </div>
   {:else}
@@ -227,10 +244,10 @@
       <span class="spacer"></span>
       {#if held}<span class="faint small">{held} held back as too new</span>{/if}
       {#if ready.length}
-        <button class="btn primary" onclick={() => (reviewing = true)}><Download size={16} /> Update {ready.length} {ready.length === 1 ? 'mod' : 'mods'}</button>
+        <button class="btn primary" disabled={running} title={wait} onclick={() => (reviewing = true)}><Download size={16} /> Update {ready.length} {ready.length === 1 ? 'mod' : 'mods'}</button>
       {/if}
       {#if mods.length > 1}
-        <button class="btn" title="Tests your mods in groups to find the one causing a crash" onclick={findCrash}><Bug size={16} /> Find a crash</button>
+        <button class="btn" disabled={running} title={wait ?? 'Tests your mods in groups to find the one causing a crash'} onclick={findCrash}><Bug size={16} /> Find a crash</button>
       {/if}
     </div>
   {/if}
@@ -253,7 +270,9 @@
                 checked={on === item.mods.length}
                 indeterminate={on > 0 && on < item.mods.length}
                 aria-label="All mods in {item.name} on"
-                onchange={(event) => setEnabled(item.mods.map((m) => m.hash), event.currentTarget.checked)}
+                disabled={running}
+                title={wait}
+                onchange={(event) => toggleGroup(item.mods, event.currentTarget)}
               />
               <button class="fold" aria-expanded={!collapsed.has(item.name)} onclick={() => foldGroup(item.name)}>
                 {#if collapsed.has(item.name)}<ChevronRight size={14} />{:else}<ChevronDown size={14} />{/if}
@@ -279,8 +298,8 @@
                 </span>
                 <span class="size tabular">{bytes(mod.size)}</span>
               </button>
-              <input type="checkbox" class="switch" checked={mod.enabled} aria-label="{mod.name} enabled" title={mod.enabled ? 'Turn off' : 'Turn on'} onchange={(event) => toggle(mod, event.currentTarget.checked)} />
-              <button class="content-remove" aria-label="Remove {mod.name}" title="Remove" onclick={() => remove([mod.hash])}><Trash2 size={15} /></button>
+              <input type="checkbox" class="switch" checked={mod.enabled} aria-label="{mod.name} enabled" disabled={running} title={wait ?? (mod.enabled ? 'Turn off' : 'Turn on')} onchange={(event) => toggle(mod, event.currentTarget)} />
+              <button class="content-remove" aria-label="Remove {mod.name}" disabled={running} title={wait ?? 'Remove'} onclick={() => remove([mod.hash])}><Trash2 size={15} /></button>
             </div>
           {/if}
         {/snippet}

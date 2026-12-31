@@ -47,6 +47,7 @@
   let loaded = $state(false);
   let updating = $state(false);
 
+  const running = $derived(app.entry(id)?.running ?? false);
   const words = $derived(WORDS[kind] ?? WORDS.resourcepack!);
   const ready = $derived(updates.filter((u) => !u.held));
   const updatable = $derived(new Set(ready.map((u) => u.hash)));
@@ -73,10 +74,11 @@
     load();
   });
 
-  async function toggle(pack: LockedMod, enabled: boolean) {
+  async function toggle(pack: LockedMod, box: HTMLInputElement) {
     try {
-      packs = await api.setContentEnabled(id, kind, pack.hash, enabled);
+      packs = await api.setContentEnabled(id, kind, pack.hash, box.checked);
     } catch (error) {
+      box.checked = pack.enabled;
       app.fail(error);
     }
   }
@@ -111,7 +113,7 @@
     {#if shared}<span class="faint small">Shared with other instances</span>{/if}
     <span class="spacer"></span>
     {#if ready.length}
-      <button class="btn primary" disabled={updating} onclick={updateAll}><Download size={16} /> {words.update(ready.length)}</button>
+      <button class="btn primary" disabled={updating || running} title={running ? 'Close the game first.' : undefined} onclick={updateAll}><Download size={16} /> {words.update(ready.length)}</button>
     {/if}
     <button class="btn" onclick={() => app.go('discover', id, kind)}><Compass size={16} /> {words.browse}</button>
   </div>
@@ -134,7 +136,7 @@
               </span>
               <span class="size tabular">{pack.size ? bytes(pack.size) : 'Folder'}</span>
             </button>
-            <input type="checkbox" class="switch" checked={pack.enabled} aria-label="{pack.name} enabled" title={pack.enabled ? 'Turn off' : 'Turn on'} onchange={(event) => toggle(pack, event.currentTarget.checked)} />
+            <input type="checkbox" class="switch" checked={pack.enabled} aria-label="{pack.name} enabled" title={pack.enabled ? 'Turn off' : 'Turn on'} onchange={(event) => toggle(pack, event.currentTarget)} />
             <button class="content-remove" aria-label="Remove {pack.name}" title="Remove" onclick={() => remove(pack)}><Trash2 size={15} /></button>
           </div>
         {/snippet}

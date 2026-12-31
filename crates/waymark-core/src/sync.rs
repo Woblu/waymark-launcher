@@ -19,6 +19,7 @@ use crate::Core;
 use crate::Settings;
 use crate::error::Result;
 use crate::instance::Instance;
+use crate::worlds::{ServerFields, add_missing_servers, carry_over, read_servers, write_servers};
 
 const OPTIONS: &str = "options.txt";
 const SERVERS: &str = "servers.dat";
@@ -287,6 +288,44 @@ impl Core {
             && crate::sync::family(&instance.minecraft).is_some()
     }
 
+    fn given(&self, id: &str) -> Given {
+        fs::read(self.paths.instance(id).join(GIVEN))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// Makes a change to one instance's server list in the shared list too, or the
+    /// next launch would put the old list back. `old` is the file before the change.
+    pub(crate) fn share_server_change(
+        &self,
+        id: &str,
+        old: Option<&[u8]>,
+        before: &[ServerFields],
+        after: &[ServerFields],
+    ) -> Result<()> {
+        let settings = self.settings()?;
+        let shared = self.shared_dir().join(SERVERS);
+        if !settings.share_servers
+            || !self.takes_part(&self.instance(id)?, &settings)
+            || !shared.is_file()
+        {
+            return Ok(());
+        }
+        let mut list = read_servers(&shared)?;
+        carry_over(before, after, &mut list);
+        write_servers(&shared, list)?;
+
+        let mut given = self.given(id);
+        if given.servers.is_some() && given.servers == old.map(digest) {
+            let now = fs::read(self.paths.game(id).join(SERVERS))?;
+            given.servers = Some(digest(&now));
+            let note = self.paths.instance(id).join(GIVEN);
+            fs::write(note, serde_json::to_vec(&given)?)?;
+        }
+        Ok(())
+    }
+
     /// Before a launch: gives the instance the shared options and server list, and
     /// notes what it was given so its own changes can be told apart later.
     pub(crate) fn share_settings_in(&self, instance: &Instance) -> Result<()> {
@@ -298,6 +337,7 @@ impl Core {
             return Ok(());
         };
         let game = self.paths.game(&instance.id);
+        let last = self.given(&instance.id);
         let mut given = Given::default();
 
         let set = self.shared_options(family, &settings)?;
@@ -308,20 +348,41 @@ impl Core {
             .collect();
         if !wanted.is_empty() {
             let path = game.join(OPTIONS);
-            let before = fs::read_to_string(&path).ok();
-            let after = apply(before.as_deref(), &wanted, set.version.as_deref());
-            if before.as_deref() != Some(after.as_str()) {
-                fs::create_dir_all(&game)?;
-                fs::write(&path, after)?;
+            // Very old versions can write options that aren't valid text. Those are
+            // left alone, since rewriting them would lose whatever couldn't be read.
+            let before = match fs::read(&path) {
+                Ok(bytes) => String::from_utf8(bytes).ok().map(Some),
+                Err(_) => Some(None),
+            };
+            if let Some(before) = before {
+                let after = apply(before.as_deref(), &wanted, set.version.as_deref());
+                if before.as_deref() != Some(after.as_str()) {
+                    fs::create_dir_all(&game)?;
+                    fs::write(&path, after)?;
+                }
+                given.options = wanted;
             }
-            given.options = wanted;
         }
 
         if settings.share_servers
-            && let Some(bytes) = self.shared_servers()?
+            && let Some(mut bytes) = self.shared_servers()?
         {
             let path = game.join(SERVERS);
-            if fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+            let mine = fs::read(&path).ok();
+            // Anything here that didn't come from the shared list is the player's
+            // own, so it joins the shared list instead of being written over.
+            let own = mine
+                .as_deref()
+                .is_some_and(|mine| mine != bytes && last.servers != Some(digest(mine)));
+            let shared_path = self.shared_dir().join(SERVERS);
+            if own
+                && let (Ok(mut list), Ok(mine)) = (read_servers(&shared_path), read_servers(&path))
+                && add_missing_servers(&mut list, mine)
+            {
+                write_servers(&shared_path, list)?;
+                bytes = fs::read(&shared_path)?;
+            }
+            if mine.as_deref() != Some(bytes.as_slice()) {
                 fs::create_dir_all(&game)?;
                 fs::write(&path, &bytes)?;
             }
@@ -346,10 +407,7 @@ impl Core {
             return Ok(());
         };
         let game = self.paths.game(&instance.id);
-        let given: Given = fs::read(self.paths.instance(&instance.id).join(GIVEN))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let given = self.given(&instance.id);
 
         if let Ok(text) = fs::read_to_string(game.join(OPTIONS)) {
             let fresh = changed(&text, &given.options, |key| shared(key, &settings));
@@ -604,6 +662,58 @@ mod tests {
         fn servers(&self, instance: &Instance) -> Vec<u8> {
             fs::read(self.core.paths.game(&instance.id).join(SERVERS)).unwrap_or_default()
         }
+    }
+
+    #[test]
+    fn servers_changed_in_the_launcher_reach_the_shared_list() {
+        let s = Setup::new();
+        let main = s.instance("Main", "1.21.4", 10, None, None);
+        let other = s.instance("Other", "1.20.1", 500, None, None);
+        s.core.add_server(&main.id, "A", "a.example.net").unwrap();
+        s.core.share_settings_in(&main).unwrap();
+        s.core.share_settings_in(&other).unwrap();
+        let names = |instance: &Instance| -> Vec<String> {
+            let list = s.core.servers(&instance.id).unwrap();
+            list.into_iter().map(|server| server.name).collect()
+        };
+        assert_eq!(names(&other), ["A"]);
+
+        s.core.add_server(&main.id, "B", "b.example.net").unwrap();
+        s.core.share_settings_in(&main).unwrap();
+        assert_eq!(names(&main), ["A", "B"], "it survives the next launch");
+        // Other hasn't seen B yet, and a change made there mustn't lose it.
+        s.core
+            .edit_server(&other.id, 0, "A2", "a.example.net")
+            .unwrap();
+        s.core.share_settings_in(&other).unwrap();
+        s.core.share_settings_in(&main).unwrap();
+        assert_eq!(names(&other), ["A2", "B"]);
+        assert_eq!(names(&main), ["A2", "B"]);
+
+        s.core.remove_server(&main.id, 0).unwrap();
+        s.core.share_settings_in(&main).unwrap();
+        s.core.share_settings_in(&other).unwrap();
+        assert_eq!(names(&main), ["B"]);
+        assert_eq!(names(&other), ["B"], "and a removed one stays removed");
+    }
+
+    #[test]
+    fn an_instance_s_own_servers_join_the_shared_list_the_first_time() {
+        let s = Setup::new();
+        let main = s.instance("Main", "1.21.4", 10, None, None);
+        let other = s.instance("Other", "1.20.1", 500, None, None);
+        s.core.add_server(&main.id, "A", "a.example.net").unwrap();
+        s.core
+            .add_server(&other.id, "A again", "A.example.net")
+            .unwrap();
+        s.core
+            .add_server(&other.id, "Mine", "mine.example.net")
+            .unwrap();
+        s.core.share_settings_in(&main).unwrap();
+        s.core.share_settings_in(&other).unwrap();
+        let list = s.core.servers(&other.id).unwrap();
+        let names: Vec<&str> = list.iter().map(|server| server.name.as_str()).collect();
+        assert_eq!(names, ["A", "Mine"]);
     }
 
     #[test]

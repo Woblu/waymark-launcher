@@ -16,7 +16,9 @@ use time::OffsetDateTime;
 use walkdir::WalkDir;
 
 use crate::error::{Error, Result};
-use crate::lock::Lockfile;
+use crate::instance::{INSTANCE_FILE, Instance};
+use crate::lock::{Loader, Lockfile};
+use crate::packs::PACK_STATE;
 use crate::store::{Placement, Store, Stored};
 
 pub const TRACKED_DIRS: [&str; 6] = [
@@ -69,6 +71,27 @@ pub struct WaymarkSummary {
 struct Snapshot {
     lock: Lockfile,
     files: BTreeMap<String, Stored>,
+    /// Missing from waymarks set before 0.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    platform: Option<Platform>,
+}
+
+/// What the files run on. A pack update can change it, and the old mods don't
+/// start on the new version, so going back has to bring it back too.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Platform {
+    minecraft: String,
+    loader: Loader,
+    version_id: String,
+    /// Which version of its pack the instance was on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pack: Option<serde_json::Value>,
+}
+
+impl Platform {
+    fn runs(&self, minecraft: &str, loader: &Loader) -> bool {
+        self.minecraft == minecraft && self.loader == *loader
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -127,11 +150,26 @@ impl Trail {
         }
         fs::create_dir_all(&self.dir)?;
         let files = self.scan()?;
+        let platform = self.platform();
         let mut trail = self.list()?;
         let previous = trail.last().map(|w| self.snapshot(&w.id)).transpose()?;
         let pending = diff(previous.as_ref().map(|s| &s.files), &files);
-        if previous.is_some() && pending.is_empty() {
-            return Ok(None);
+        if let (Some(previous), Some(last)) = (&previous, trail.last())
+            && pending.is_empty()
+        {
+            match (&previous.platform, &platform) {
+                (Some(before), Some(now)) if !before.runs(&now.minecraft, &now.loader) => {}
+                (None, Some(now)) if now.runs(&previous.lock.minecraft, &previous.lock.loader) => {
+                    // An older launcher didn't write this down, and it's still true.
+                    let completed = Snapshot {
+                        platform,
+                        ..previous.clone()
+                    };
+                    write_json(&self.dir.join(format!("{}.json", last.id)), &completed)?;
+                    return Ok(None);
+                }
+                _ => return Ok(None),
+            }
         }
 
         let at = OffsetDateTime::now_utc();
@@ -152,7 +190,11 @@ impl Trail {
             mods: lock.mods.iter().filter(|m| m.enabled).count(),
             bytes: files.values().map(|f| f.size).sum(),
         };
-        let snapshot = Snapshot { lock, files };
+        let snapshot = Snapshot {
+            lock,
+            files,
+            platform,
+        };
         write_json(&self.dir.join(format!("{id}.json")), &snapshot)?;
         trail.push(summary.clone());
         write_json(&self.dir.join(TRAIL_FILE), &trail)?;
@@ -196,6 +238,8 @@ impl Trail {
                 fs::remove_file(self.game.join(path))?;
             }
         }
+        // A file can go back where a folder is now, once that folder is empty.
+        self.prune_empty_dirs()?;
         for (path, stored) in &target.files {
             let top = path.split('/').next().unwrap_or(path);
             if is_linked(&self.game.join(top)) {
@@ -214,6 +258,9 @@ impl Trail {
         }
         self.prune_empty_dirs()?;
         target.lock.save(&self.instance)?;
+        if let Some(platform) = &target.platform {
+            self.restore_platform(platform)?;
+        }
 
         let returned = self.mark(&format!("Returned to \"{label}\""), WaymarkKind::Return)?;
         match returned {
@@ -223,6 +270,38 @@ impl Trail {
                 .pop()
                 .ok_or_else(|| Error::NotFound("trail".into())),
         }
+    }
+
+    fn platform(&self) -> Option<Platform> {
+        let text = fs::read_to_string(self.instance.join(INSTANCE_FILE)).ok()?;
+        let instance: Instance = toml::from_str(&text).ok()?;
+        Some(Platform {
+            minecraft: instance.minecraft,
+            loader: instance.loader,
+            version_id: instance.version_id,
+            pack: fs::read(self.instance.join(PACK_STATE))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+        })
+    }
+
+    fn restore_platform(&self, platform: &Platform) -> Result<()> {
+        let path = self.instance.join(INSTANCE_FILE);
+        let mut instance: Instance = toml::from_str(&fs::read_to_string(&path)?)?;
+        if !platform.runs(&instance.minecraft, &instance.loader) {
+            instance.minecraft = platform.minecraft.clone();
+            instance.loader = platform.loader.clone();
+            instance.version_id = platform.version_id.clone();
+            crate::atomic::write(&path, toml::to_string_pretty(&instance)?.as_bytes())?;
+        }
+        // An instance the player has since unlinked from its pack stays unlinked.
+        let pack = self.instance.join(PACK_STATE);
+        if let Some(state) = &platform.pack
+            && pack.is_file()
+        {
+            crate::atomic::write(&pack, &serde_json::to_vec(state)?)?;
+        }
+        Ok(())
     }
 
     /// Every store hash this trail depends on, for garbage collection.
@@ -519,6 +598,20 @@ mod tests {
             b"before"
         );
         assert!(!f.game.join("mods/bad.jar").exists());
+    }
+
+    #[test]
+    fn a_file_can_go_back_where_a_folder_is_now() {
+        let f = fixture();
+        let path = f.game.join("config/mod");
+        fs::write(&path, b"one file").unwrap();
+        let before = f.trail.mark("one", WaymarkKind::Manual).unwrap().unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("a.toml"), b"split up").unwrap();
+
+        f.trail.restore(&before.id).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"one file");
     }
 
     #[test]

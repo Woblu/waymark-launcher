@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { api, pickSavePath } from '../lib/api';
   import type { LibraryEntry, ShareCode } from '../lib/api';
   import { app } from '../lib/state.svelte';
@@ -17,9 +18,12 @@
   const entry = $derived(app.entry(dialog.id) as LibraryEntry | undefined);
   const groups = $derived([...new Set(app.library.flatMap((other) => (other.group ? [other.group] : [])))].sort());
 
-  let name = $state('');
+  // Read once. The library refreshes when the window gets focus, which would
+  // otherwise put back what the player is typing over.
+  const start = untrack(() => ({ entry, kind: dialog.kind }));
+  let name = $state(!start.entry ? '' : start.kind === 'copy' ? `${start.entry.name} copy` : start.entry.name);
   let worlds = $state(false);
-  let group = $state('');
+  let group = $state(start.entry?.group ?? '');
   let newGroup = $state('');
   let format = $state<Format>('modrinth');
   let listFormat = $state<'text' | 'markdown' | 'csv'>('markdown');
@@ -36,12 +40,6 @@
     await navigator.clipboard.writeText(share.code);
     app.toast('good', 'Code copied');
   }
-
-  $effect(() => {
-    if (!entry) return;
-    name = dialog.kind === 'copy' ? `${entry.name} copy` : entry.name;
-    group = entry.group ?? '';
-  });
 
   const close = () => (app.instanceDialog = null);
 

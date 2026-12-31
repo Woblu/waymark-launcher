@@ -27,6 +27,8 @@ If Microsoft's or Mojang's servers can't be reached, an account whose ownership 
 
 Mods are kept once in a read-only store and placed into each instance from there. A jar stays byte for byte the file that was downloaded or dropped in.
 
+Before the game starts, Waymark Launcher may zip the instance's three latest worlds into its `backups` folder. It only does this the first time an instance is played after its mods change, only reads the worlds, and finishes before the game opens. Settings, under Updates, turns it off.
+
 ## What goes on the command line
 
 To see the exact command for one instance, open its settings, choose Launching, then Show the launch command. From a terminal, `waymark command <instance>` prints the same.

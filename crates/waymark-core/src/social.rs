@@ -50,12 +50,30 @@ struct TokenMetadata {
     username: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct ServerError {
     #[serde(default)]
     message: String,
     #[serde(default)]
     error: String,
+    #[serde(default)]
+    error_code: String,
+}
+
+impl ServerError {
+    /// Whether the saved sign-in is really over: the account is gone, or it was
+    /// signed out from somewhere else.
+    fn ends_session(&self) -> bool {
+        const OVER: [&str; 6] = [
+            "refresh_token_not_found",
+            "refresh_token_already_used",
+            "session_not_found",
+            "session_expired",
+            "user_not_found",
+            "user_banned",
+        ];
+        OVER.contains(&self.error_code.as_str()) || self.error == "invalid_grant"
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -189,13 +207,19 @@ impl Core {
         let response = self
             .token_request("refresh_token", json!({ "refresh_token": refresh }))
             .await?;
-        if response.status().is_client_error() {
-            // The account is gone, or signed out from somewhere else.
+        if !response.status().is_success() {
+            let refused = response.status().is_client_error();
+            let error: ServerError = response.json().await.unwrap_or_default();
+            if !(refused && error.ends_session()) {
+                // Too many requests, or a problem at their end. Signing out over that
+                // could lose an account for good, since a password can't be reset.
+                return Err(Error::Other(UNAVAILABLE.to_string()));
+            }
             let _ = entry.delete_credential();
             *self.login.lock().await = None;
             return Ok(None);
         }
-        let tokens: Tokens = response.error_for_status()?.json().await?;
+        let tokens: Tokens = response.json().await?;
         Ok(Some(self.store_tokens(tokens).await?))
     }
 
@@ -247,10 +271,15 @@ impl Core {
                 json!({ "email": account_address(username), "password": password }),
             )
             .await?;
-        if response.status().is_client_error() {
-            return Err(Error::Auth("That username or password isn't right".into()));
+        if !response.status().is_success() {
+            let wrong = response.status() == reqwest::StatusCode::BAD_REQUEST;
+            return Err(Error::Auth(if wrong {
+                "That username or password isn't right".into()
+            } else {
+                UNAVAILABLE.to_string()
+            }));
         }
-        let tokens: Tokens = response.error_for_status()?.json().await?;
+        let tokens: Tokens = response.json().await?;
         Ok(self.store_tokens(tokens).await?.username)
     }
 

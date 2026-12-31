@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::Serialize;
 
@@ -38,23 +39,56 @@ pub struct CrashReport {
 }
 
 /// Looks at the newest crash report and the latest log for this game directory.
-pub fn inspect(game_dir: &Path, since: std::time::SystemTime) -> CrashReport {
-    let report = newest_report(&game_dir.join("crash-reports"), since);
-    let mut text = report
-        .as_ref()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .unwrap_or_default();
-    if let Ok(log) = fs::read_to_string(game_dir.join("logs/latest.log")) {
-        text.push('\n');
-        text.push_str(&log);
-    }
+pub fn inspect(game_dir: &Path, since: SystemTime) -> CrashReport {
+    let (text, report) = left_behind(game_dir, since);
     CrashReport {
         findings: analyze(&text),
         report_file: report.map(|p| p.to_string_lossy().into_owned()),
     }
 }
 
-fn newest_report(dir: &Path, since: std::time::SystemTime) -> Option<PathBuf> {
+/// What the logs say broke the game, or nothing if they don't say, or if it was
+/// the graphics driver, which no change to an instance's files brings on.
+#[cfg(any(windows, test))]
+pub(crate) fn reason(game_dir: &Path, since: SystemTime) -> Option<String> {
+    let (text, _) = left_behind(game_dir, since);
+    let findings = recognize(&text);
+    if blames_driver(&findings) {
+        return None;
+    }
+    findings.into_iter().next().map(|finding| finding.title)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn blames_driver(findings: &[Finding]) -> bool {
+    findings
+        .iter()
+        .any(|finding| finding.fix == Fix::UpdateDrivers)
+}
+
+/// The crash report and log a session wrote. A game that dies early never starts a
+/// log, and then the one there is from an older session and says nothing about this one.
+fn left_behind(game_dir: &Path, since: SystemTime) -> (String, Option<PathBuf>) {
+    // Mods write whatever they like to the log, so it isn't always valid text.
+    let read =
+        |path: &Path| fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let report = newest_report(&game_dir.join("crash-reports"), since);
+    let mut text = report
+        .as_ref()
+        .and_then(|path| read(path).ok())
+        .unwrap_or_default();
+    let log = game_dir.join("logs/latest.log");
+    let fresh = fs::metadata(&log)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| modified >= since);
+    if fresh && let Ok(log) = read(&log) {
+        text.push('\n');
+        text.push_str(&log);
+    }
+    (text, report)
+}
+
+fn newest_report(dir: &Path, since: SystemTime) -> Option<PathBuf> {
     fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok())
@@ -64,7 +98,7 @@ fn newest_report(dir: &Path, since: std::time::SystemTime) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
-pub fn analyze(text: &str) -> Vec<Finding> {
+fn recognize(text: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
     wrong_java(text, &mut findings);
     out_of_memory(text, &mut findings);
@@ -73,6 +107,11 @@ pub fn analyze(text: &str) -> Vec<Finding> {
     mixin_failure(text, &mut findings);
     graphics_driver(text, &mut findings);
     suspected_mods(text, &mut findings);
+    findings
+}
+
+pub fn analyze(text: &str) -> Vec<Finding> {
+    let mut findings = recognize(text);
     if findings.is_empty() {
         findings.push(Finding {
             title: "The cause isn't clear from the logs".into(),
@@ -273,6 +312,26 @@ fn suspected_mods(text: &str, out: &mut Vec<Finding>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reason_is_only_given_when_this_session_s_logs_hold_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("logs/latest.log");
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let began = SystemTime::now() - std::time::Duration::from_secs(60);
+
+        fs::write(&log, "[main/INFO]: Stopping!").unwrap();
+        assert_eq!(reason(dir.path(), began), None, "nothing went wrong in it");
+        fs::write(&log, "Pixel format not accelerated").unwrap();
+        assert_eq!(reason(dir.path(), began), None, "a driver isn't the update");
+        fs::write(&log, b"\xff\xfe java.lang.OutOfMemoryError").unwrap();
+        assert_eq!(
+            reason(dir.path(), began).as_deref(),
+            Some("Minecraft ran out of memory")
+        );
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        assert_eq!(reason(dir.path(), later), None, "that log is an old one");
+    }
 
     #[test]
     fn explains_a_java_version_mismatch() {

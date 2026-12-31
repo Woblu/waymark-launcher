@@ -137,6 +137,17 @@
     return () => clearTimeout(timer);
   });
 
+  // Asked for again while already open, from a project page for one.
+  let asked = untrack(() => app.discoverTick);
+  $effect(() => {
+    if (app.discoverTick === asked) return;
+    asked = app.discoverTick;
+    untrack(() => {
+      if (app.discoverKind) kind = app.discoverKind;
+      if (app.discoverTarget) instanceId = preferred = app.discoverTarget;
+    });
+  });
+
   const targets = $derived(app.targets(kind));
 
   // Vanilla can take resource and data packs but not mods or shaders.

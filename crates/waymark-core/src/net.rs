@@ -86,6 +86,10 @@ impl Hashing {
     }
 }
 
+/// Packs can name any server, and a hostile one could send data without end.
+const MAX_JSON_BYTES: usize = 256 << 20;
+const MAX_FILE_BYTES: u64 = 16 << 30;
+
 #[derive(Clone)]
 pub struct Net {
     client: reqwest::Client,
@@ -117,9 +121,24 @@ impl Net {
     }
 
     pub async fn json<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
-        let response = self.client.get(url).send().await?;
+        let mut response = self.client.get(url).send().await?;
+        // Stores turn away a burst of requests, or stumble, for a moment. Failing to
+        // connect isn't retried, so starting offline stays quick.
+        if matches!(response.status().as_u16(), 429 | 502 | 503 | 504)
+            && let Some(wait) = brief_wait(response.headers())
+        {
+            tokio::time::sleep(wait).await;
+            response = self.client.get(url).send().await?;
+        }
         check(url, &response)?;
-        Ok(response.json().await?)
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len() + chunk.len() > MAX_JSON_BYTES {
+                return Err(too_big(url));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     /// Reads through a file cache. A fresh copy is used without touching the
@@ -206,7 +225,12 @@ impl Net {
         let mut file = tokio::fs::File::create(part).await?;
         let mut hashing = Hashing::new(&item.hash);
         let mut body = response.bytes_stream();
+        let mut length = 0;
         while let Some(chunk) = body.try_next().await? {
+            length += chunk.len() as u64;
+            if length > MAX_FILE_BYTES {
+                return Err(too_big(&item.url));
+            }
             hashing.update(&chunk);
             file.write_all(&chunk).await?;
             on_bytes(chunk.len() as u64);
@@ -295,6 +319,27 @@ fn is_local_v4(address: Ipv4Addr) -> bool {
         || address.is_broadcast()
 }
 
+fn too_big(url: &str) -> Error {
+    Error::Other(format!("{url} sent far more than it should have"))
+}
+
+/// How long a busy server wants to be left alone, if that's short enough to wait.
+fn brief_wait(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    const USUAL: Duration = Duration::from_secs(1);
+    const LONGEST: u64 = 5;
+    match headers.get(reqwest::header::RETRY_AFTER) {
+        None => Some(USUAL),
+        Some(after) => after
+            .to_str()
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+            .filter(|seconds| *seconds <= LONGEST)
+            .map(Duration::from_secs),
+    }
+}
+
 fn check(url: &str, response: &reqwest::Response) -> Result<()> {
     if response.status().is_success() {
         Ok(())
@@ -370,6 +415,35 @@ mod tests {
         assert_eq!(
             curseforge_key_for("https://edge.forgecdn.net/a", None),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_busy_store_is_asked_once_more() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for answer in [
+                "429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\n\r\n",
+                "200 OK\r\nContent-Length: 2\r\n\r\n42",
+                "429 Too Many Requests\r\nRetry-After: 600\r\nContent-Length: 0\r\n\r\n",
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0; 1024]).await;
+                let reply = format!(
+                    "HTTP/1.1 {}",
+                    answer.replacen("\r\n", "\r\nConnection: close\r\n", 1)
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let net = Net::new().unwrap();
+        assert_eq!(net.json::<u32>(&url).await.unwrap(), 42);
+        let refused = net.json::<u32>(&url).await;
+        assert!(
+            matches!(refused, Err(Error::Status { status: 429, .. })),
+            "ten minutes is too long to wait"
         );
     }
 

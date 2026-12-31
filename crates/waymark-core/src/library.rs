@@ -14,7 +14,7 @@ use crate::instance::{Instance, LaunchOptions};
 use crate::lock::{LoaderKind, Lockfile};
 use crate::waymarks::WaymarkKind;
 
-const BISECT_FILE: &str = ".waymarks/bisect.json";
+pub(crate) const BISECT_FILE: &str = ".waymarks/bisect.json";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,10 +93,20 @@ impl Core {
     pub fn library(&self) -> Result<Vec<LibraryEntry>> {
         let mut entries = Vec::new();
         for instance in self.instances()? {
-            let lock = self.lockfile(&instance.id)?;
-            let trail = self.trail(&instance.id).list()?;
+            // One damaged instance must not hide all the others.
+            let mods = self.lockfile(&instance.id).map_or_else(
+                |error| {
+                    tracing::warn!(%error, instance = instance.id, "couldn't read its lockfile");
+                    0
+                },
+                |lock| lock.mods.len(),
+            );
+            let trail = self.trail(&instance.id).list().unwrap_or_else(|error| {
+                tracing::warn!(%error, instance = instance.id, "couldn't read its waymarks");
+                Vec::new()
+            });
             entries.push(LibraryEntry {
-                mods: lock.mods.len(),
+                mods,
                 waymarks: trail.len(),
                 last_waymark: trail.last().map(|w| w.at),
                 running: self.game_running(&instance.id),
@@ -144,17 +154,8 @@ impl Core {
 
     /// Switches exactly the mods in `enabled` on and the rest off.
     fn apply_mod_set(&self, id: &str, enabled: &HashSet<&str>) -> Result<()> {
-        let mut lock = self.lockfile(id)?;
-        let mods_dir = self.paths.game(id).join("mods");
-        for entry in &mut lock.mods {
-            let wanted = enabled.contains(entry.hash.as_str());
-            if entry.enabled != wanted {
-                let from = mods_dir.join(entry.disk_name());
-                entry.enabled = wanted;
-                fs::rename(from, mods_dir.join(entry.disk_name()))?;
-            }
-        }
-        lock.save(&self.paths.instance(id))
+        self.switch_mods(id, |entry| enabled.contains(entry.hash.as_str()))?;
+        Ok(())
     }
 
     fn apply_step(
@@ -314,6 +315,22 @@ mod tests {
         assert_eq!(back.memory_mb, None);
         assert_eq!(back.java_path, None);
         assert_eq!(back.server, None);
+    }
+
+    #[test]
+    fn a_damaged_instance_does_not_hide_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(dir.path(), crate::event::silent()).unwrap();
+        for name in ["Good", "Bad"] {
+            core.register_instance(name, "1.21.4", Loader::default(), "x".into(), None)
+                .unwrap();
+        }
+        let bad = core.paths.instance("bad");
+        assert!(bad.is_dir());
+        let _ = std::fs::remove_file(bad.join("waymark.lock"));
+        std::fs::create_dir_all(bad.join(".waymarks")).unwrap();
+        std::fs::write(bad.join(".waymarks/trail.json"), b"{").unwrap();
+        assert_eq!(core.library().unwrap().len(), 2);
     }
 
     fn locked(name: &str) -> LockedMod {

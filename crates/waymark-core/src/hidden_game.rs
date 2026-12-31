@@ -207,9 +207,13 @@ impl HiddenGame {
         unsafe { WaitForSingleObject(self.process, 0) == WAIT_OBJECT_0 }
     }
 
+    /// Ends the game and waits until it's gone. Ending it only asks, and until it
+    /// has gone Windows keeps the mods it had open from being replaced.
     pub fn stop(&self) {
+        const GONE_WITHIN_MS: u32 = 10_000;
         unsafe {
             TerminateJobObject(self.job, 0);
+            WaitForSingleObject(self.process, GONE_WITHIN_MS);
         }
     }
 }

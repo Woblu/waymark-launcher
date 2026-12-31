@@ -14,19 +14,44 @@ impl Core {
         hashes: &[String],
         enabled: bool,
     ) -> Result<Vec<LockedMod>> {
+        self.switch_mods(id, |entry| {
+            if hashes.contains(&entry.hash) {
+                enabled
+            } else {
+                entry.enabled
+            }
+        })
+    }
+
+    /// Switches every mod to what `wanted` says, by renaming its file.
+    pub(crate) fn switch_mods(
+        &self,
+        id: &str,
+        wanted: impl Fn(&LockedMod) -> bool,
+    ) -> Result<Vec<LockedMod>> {
+        let _claim = self.claim(id)?;
         let mut lock = self.lockfile(id)?;
         let mods_dir = self.paths.game(id).join("mods");
-        for entry in lock
-            .mods
-            .iter_mut()
-            .filter(|m| hashes.contains(&m.hash) && m.enabled != enabled)
-        {
+        let mut failed = None;
+        for entry in &mut lock.mods {
+            let wanted = wanted(entry);
+            if entry.enabled == wanted {
+                continue;
+            }
             let from = mods_dir.join(entry.disk_name());
-            entry.enabled = enabled;
-            fs::rename(from, mods_dir.join(entry.disk_name()))?;
+            entry.enabled = wanted;
+            if let Err(error) = fs::rename(from, mods_dir.join(entry.disk_name())) {
+                entry.enabled = !wanted;
+                failed = Some(error);
+                break;
+            }
         }
+        // Saved even after a failure, so the list matches the files that did change.
         lock.save(&self.paths.instance(id))?;
-        Ok(lock.mods)
+        match failed {
+            Some(error) => Err(error.into()),
+            None => Ok(lock.mods),
+        }
     }
 
     /// Puts mods in a group, or takes them out of one with `None`.

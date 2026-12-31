@@ -41,7 +41,7 @@ pub fn temp_beside(path: &Path) -> PathBuf {
 
 /// Antivirus and indexers briefly hold files open on Windows, which makes a
 /// rename over them fail with "access denied". A short wait is enough.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let mut attempt = 0;
     loop {
         match fs::rename(from, to) {

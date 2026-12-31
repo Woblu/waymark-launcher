@@ -916,7 +916,14 @@ impl Core {
                 .await;
         }
         let id = installed_version_id(&installer)?;
-        if self.paths.version_json(&id).is_file() {
+        // Installers can write the version file before the jars it needs, so one that
+        // was cut short looks finished. This note is there from start to finish.
+        let unfinished = self
+            .paths
+            .cache()
+            .join("installers")
+            .join(format!("{id}.unfinished"));
+        if self.paths.version_json(&id).is_file() && !unfinished.exists() {
             return Ok(id);
         }
 
@@ -928,6 +935,7 @@ impl Core {
         }
 
         task.progress(0, 1, "Running loader installer");
+        tokio::fs::write(&unfinished, b"").await?;
         let mut command = Command::new(&vanilla.java);
         command
             .arg("-jar")
@@ -945,6 +953,7 @@ impl Core {
             let last = detail.lines().last().unwrap_or("no error output");
             return Err(Error::Other(format!("the loader installer failed: {last}")));
         }
+        tokio::fs::remove_file(&unfinished).await?;
         Ok(id)
     }
 }

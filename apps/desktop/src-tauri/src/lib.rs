@@ -15,6 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::mpsc;
 use waymark_core::auth::{Account, DeviceLogin, Session};
+use waymark_core::backups::{RestoredBackup, WorldBackup};
 use waymark_core::bisect::Verdict;
 use waymark_core::content::{
     ContentKind, ContentPage, ContentSource, ModUpdate, SearchCategory, SearchQuery, UpdatePick,
@@ -299,6 +300,7 @@ async fn set_content_enabled(
     enabled: bool,
 ) -> Reply<Vec<LockedMod>> {
     let _editing = launcher.editing(&id).await;
+    launcher.core.cancel_check(&id).await;
     off_thread(&launcher, move |core| {
         core.set_content_enabled(&id, kind, &hash, world.as_deref(), enabled)
     })
@@ -314,6 +316,7 @@ async fn remove_content(
     world: Option<String>,
 ) -> Reply<Option<WaymarkSummary>> {
     let _editing = launcher.editing(&id).await;
+    launcher.core.cancel_check(&id).await;
     off_thread(&launcher, move |core| {
         core.remove_content(&id, kind, &hashes, world.as_deref())
     })
@@ -328,6 +331,7 @@ async fn set_mods_enabled(
     enabled: bool,
 ) -> Reply<Vec<LockedMod>> {
     let _editing = launcher.editing(&id).await;
+    launcher.core.cancel_check(&id).await;
     off_thread(&launcher, move |core| {
         core.set_mods_enabled(&id, &hashes, enabled)
     })
@@ -710,6 +714,21 @@ async fn remove_account(launcher: State<'_, Launcher>, uuid: String) -> Reply<Ve
     launcher.core.remove_account(&uuid)
 }
 
+/// Quits from the tray. A hosted server saves and closes first: with the launcher
+/// gone it would keep running where nobody could see or stop it.
+fn save_and_quit(app: &AppHandle) {
+    let core = app.state::<Launcher>().core.clone();
+    if !core.any_host_running() {
+        app.exit(0);
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        core.stop_all_hosts().await;
+        app.exit(0);
+    });
+}
+
 /// Debug builds can launch with no account, which is how the launcher gets
 /// tested before sign-in is available. Release builds have no such path.
 #[cfg(debug_assertions)]
@@ -805,6 +824,26 @@ async fn back_up_world(
     folder: String,
 ) -> Reply<PathBuf> {
     off_thread(&launcher, move |core| core.back_up_world(&id, &folder)).await
+}
+
+#[tauri::command]
+async fn world_backups(launcher: State<'_, Launcher>, id: String) -> Reply<Vec<WorldBackup>> {
+    off_thread(&launcher, move |core| core.world_backups(&id)).await
+}
+
+#[tauri::command]
+async fn restore_backup(
+    launcher: State<'_, Launcher>,
+    id: String,
+    file: String,
+) -> Reply<RestoredBackup> {
+    launcher.core.cancel_check(&id).await;
+    off_thread(&launcher, move |core| core.restore_backup(&id, &file)).await
+}
+
+#[tauri::command]
+async fn delete_backup(launcher: State<'_, Launcher>, id: String, file: String) -> Reply<Trashed> {
+    off_thread(&launcher, move |core| core.delete_backup(&id, &file)).await
 }
 
 #[tauri::command]
@@ -1436,7 +1475,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => open_window(app),
-                    "quit" => app.exit(0),
+                    "quit" => save_and_quit(app),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -1526,6 +1565,9 @@ pub fn run() {
             recent_worlds,
             delete_world,
             back_up_world,
+            world_backups,
+            restore_backup,
+            delete_backup,
             data_packs,
             servers,
             add_server,

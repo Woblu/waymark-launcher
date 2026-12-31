@@ -146,7 +146,7 @@
         {#if shots.length}
           <h2 class="gallery-title">Gallery</h2>
           <ul class="gallery">
-            {#each shots as shot, index (shot.url)}
+            {#each shots as shot, index}
               <li><button class="focus-inset" aria-label="View picture {index + 1}" onclick={() => (viewing = { shots, start: index })}><img src={shot.url} alt="" loading="lazy" referrerpolicy="no-referrer" /></button></li>
             {/each}
           </ul>
@@ -193,7 +193,7 @@
       {#if details}
         <section>
           <h2>Links</h2>
-          {#each details.links as link (link.url)}
+          {#each details.links as link}
             <button class="link" onclick={() => openExternal(link.url)}><ExternalLink size={14} /> {link.label}</button>
           {/each}
           <button class="link" onclick={() => openExternal(details!.page)}><ExternalLink size={14} /> Listing on Modrinth</button>

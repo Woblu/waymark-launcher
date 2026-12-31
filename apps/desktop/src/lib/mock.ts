@@ -266,6 +266,7 @@ let mockSettings = {
   customThemes: [],
   autoUpdate: true,
   checkUpdates: true,
+  backUpWorlds: true,
   language: 'system',
   shareSettings: false,
   discordPresence: false,
@@ -324,6 +325,16 @@ export function mockCall(command: string, args?: Record<string, unknown>): unkno
           { folder: 'Creative', name: 'Test Flat', lastPlayed: Date.now() - 80 * 3600e3, mode: 'Creative', version: '1.21.4', hasIcon: false },
         ],
       };
+    case 'world_backups':
+      return [
+        { file: 'New World-1780000000.auto.zip', folder: 'New World', name: 'River Base', at: Date.now() - 5 * 3600e3, size: 48_300_000, kind: 'automatic' },
+        { file: 'New World-1779000000.zip', folder: 'New World', name: 'River Base', at: Date.now() - 52 * 3600e3, size: 41_900_000, kind: 'manual' },
+        { file: '2026-05-02_18-20-11_Old Castle.zip', folder: 'Old Castle', name: 'Old Castle', at: Date.now() - 900 * 3600e3, size: 212_000_000, kind: 'other' },
+      ];
+    case 'restore_backup':
+      return { name: 'River Base', replaced: { id: 'mock-world', kind: 'world', name: 'River Base', instance: 'Emberfall', folder: 'New World', at: new Date().toISOString() } };
+    case 'delete_backup':
+      return { id: 'mock-backup', kind: 'backup', name: 'River Base', instance: 'Emberfall', folder: 'New World-1779000000.zip', at: new Date().toISOString() };
     case 'recent_worlds':
       return [{ instance: 'emberfall', instanceName: 'Emberfall', folder: 'New World', name: 'River Base', lastPlayed: Date.now() - 3 * 3600e3, mode: 'Survival', version: '1.21.4', hasIcon: false }];
     case 'servers':

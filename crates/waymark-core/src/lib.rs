@@ -4,6 +4,7 @@
 pub mod atlauncher;
 pub mod atomic;
 pub mod auth;
+pub mod backups;
 pub mod bisect;
 pub mod brand;
 pub mod content;
@@ -102,6 +103,8 @@ pub struct Settings {
     pub beta_updates: bool,
     /// Starts a game out of sight after an update, and undoes the update if it won't load.
     pub check_updates: bool,
+    /// Backs up recent worlds before the first play with different mods.
+    pub back_up_worlds: bool,
     /// Starter mods by Minecraft version, plus `*` for every version.
     pub starters: BTreeMap<String, Vec<starters::Starter>>,
     /// Game options follow the player between instances.
@@ -127,6 +130,7 @@ impl Default for Settings {
             auto_update: true,
             beta_updates: false,
             check_updates: true,
+            back_up_worlds: true,
             starters: BTreeMap::new(),
             share_settings: false,
             share_servers: true,
@@ -144,6 +148,8 @@ pub struct Core {
     pub store: Store,
     pub events: Emitter,
     pub(crate) games: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    /// Instances whose files something is using. See `Core::claim`.
+    pub(crate) claimed: Arc<Mutex<HashSet<String>>>,
     /// Updates being checked out of sight, with what ends each check early.
     pub(crate) checks: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     pub(crate) hosts: Arc<Mutex<HashMap<String, hosting::Host>>>,
@@ -183,6 +189,7 @@ impl Core {
             net: Net::new()?,
             events,
             games: Arc::default(),
+            claimed: Arc::default(),
             checks: Arc::default(),
             open_host: Arc::default(),
             told_friends: Arc::default(),

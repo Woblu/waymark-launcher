@@ -67,6 +67,18 @@ export interface InstanceDialog {
   id: string;
 }
 
+export interface UnverifiedPack {
+  instance: string;
+  name: string;
+  files: string[];
+  /** They came with an update, so the way out is undoing it rather than deleting the instance. */
+  updated?: boolean;
+  /** What was waiting on the answer. It opens the game, so it only runs once the player keeps the pack. */
+  then?: () => void;
+  /** Whether `then` starts the game for the player to play. */
+  plays?: boolean;
+}
+
 export interface LogLine {
   text: string;
   error: boolean;
@@ -90,6 +102,8 @@ class AppState {
   tab = $state<InstanceTab>('mods');
   discoverTarget = $state<string | undefined>(undefined);
   discoverKind = $state<ContentKind | undefined>(undefined);
+  /** Counts requests for a certain part of Discover, which may already be open. */
+  discoverTick = $state(0);
 
   /** Open project pages, newest last, so Back retraces links between projects. */
   pages = $state<ProjectTarget[]>([]);
@@ -101,8 +115,8 @@ class AppState {
   tasks = $state<TaskState[]>([]);
   toasts = $state<Toast[]>([]);
   crash = $state<{ instance: string; report: CrashReport } | null>(null);
-  /** Program files a just-installed pack carried itself, waiting for the player to look. */
-  unverified = $state<{ instance: string; name: string; files: string[] } | null>(null);
+  /** Program files a pack carried itself, waiting for the player to look. */
+  unverified = $state<UnverifiedPack | null>(null);
   /** `import` opens the New instance dialog on its Import tab. */
   /** The part of Settings on show, kept while the player looks elsewhere. */
   settingsSection = $state('appearance');
@@ -217,6 +231,7 @@ class AppState {
     this.view = view;
     this.discoverTarget = discoverTarget;
     this.discoverKind = discoverKind;
+    if (discoverTarget || discoverKind) this.discoverTick++;
     this.pages = [];
     if (view === 'library') this.selected = null;
   }
@@ -488,6 +503,9 @@ class AppState {
       case 'serverStopped':
         this.contentTick++;
         break;
+      case 'backupFailed':
+        this.toast('bad', `Could not back up ${event.world}`, ['The game started without a new backup.', asSentence(event.message)].join('\n'));
+        break;
       case 'gameExited':
         this.refresh();
         this.contentTick++;
@@ -577,11 +595,16 @@ class AppState {
       const ready = await api.serverInstance(server.id);
       await this.refresh();
       if (ready.updated) this.changed(ready.instance.id, `Updated ${ready.instance.name} for ${server.name}`, 'The server moved to a new version of its pack. You can undo this from Waymarks.');
-      if (ready.manual.length) {
+      const join = () => this.play(ready.instance.id, { kind: 'server', address: ready.address });
+      const waiting = ready.manual.length > 0;
+      if (waiting) {
         this.open(ready.instance.id);
         this.toast('info', 'A few files need downloading by hand', `${server.name} needs them before you can join.`);
-      } else {
-        await this.play(ready.instance.id, { kind: 'server', address: ready.address });
+      }
+      if (ready.unverified.length) {
+        this.unverified = { instance: ready.instance.id, name: ready.instance.name, files: ready.unverified, updated: ready.updated, then: waiting ? undefined : join, plays: !waiting };
+      } else if (!waiting) {
+        await join();
       }
     } catch (error) {
       this.fail(error, `Could not join ${server.name}`);
@@ -601,7 +624,12 @@ class AppState {
     }
   }
 
+  /** Instances on their way to starting, so a second press doesn't ask again. */
+  private launching = new Set<string>();
+
   async play(id: string, join?: Join) {
+    if (this.launching.has(id)) return;
+    this.launching.add(id);
     // An instance made for a listed server goes straight into it, wherever Play is pressed.
     const server = this.entry(id)?.server;
     if (!join && server) join = { kind: 'server', address: server.address };
@@ -613,6 +641,8 @@ class AppState {
       else if (code === 'app_not_approved') {
         this.toast('info', 'Sign-in is not available yet', 'Waymark Launcher is waiting on Mojang to approve it for Minecraft sign-in.');
       } else this.fail(error, 'The game could not start');
+    } finally {
+      this.launching.delete(id);
     }
   }
 

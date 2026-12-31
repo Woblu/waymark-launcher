@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 use walkdir::WalkDir;
 
 use crate::Core;
+use crate::backups::SESSION_LOCK;
 use crate::error::{Error, Result};
 use crate::event::Task;
 use crate::instance::Instance;
@@ -578,15 +579,16 @@ fn mark_imported(found: &mut [ExternalInstance], instances: &[Instance]) {
     }
 }
 
-/// Links immutable archives into the store and copies everything else. This
-/// walks the whole game folder, so worlds come along too.
-/// Copies a game folder, keeping everything that never changes in the store
-/// so it only takes up disk space once. `skip` names top-level entries to leave out.
+/// Copies a game folder, worlds and all, keeping everything that never changes in
+/// the store so it only takes up disk space once. `skip` names top-level entries to
+/// leave out. With `follow`, what links point at is copied too: other launchers'
+/// players link their worlds elsewhere, while our own copies link them again.
 pub(crate) fn copy_game_dir(
     core: &Core,
     from: &Path,
     to: &Path,
     skip: &[&str],
+    follow: bool,
     task: &Task,
 ) -> Result<()> {
     let leave_out = |entry: &walkdir::DirEntry| {
@@ -596,13 +598,24 @@ pub(crate) fn copy_game_dir(
                 .to_str()
                 .is_some_and(|name| skip.contains(&name))
     };
-    let files: Vec<PathBuf> = WalkDir::new(from)
-        .into_iter()
-        .filter_entry(|entry| !leave_out(entry))
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .map(|e| e.into_path())
-        .collect();
+    let mut files: Vec<PathBuf> = Vec::new();
+    let entries = WalkDir::new(from).follow_links(follow).into_iter();
+    for entry in entries.filter_entry(|entry| !leave_out(entry)) {
+        match entry {
+            // The game holds a world's lock open, and a copy doesn't need it.
+            Ok(entry) if entry.file_type().is_file() && entry.file_name() != SESSION_LOCK => {
+                files.push(entry.into_path());
+            }
+            Ok(_) => {}
+            // A link to nowhere, or back to a folder it's in.
+            Err(error)
+                if error.loop_ancestor().is_some()
+                    || error
+                        .io_error()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(error) => return Err(std::io::Error::from(error).into()),
+        }
+    }
     let total = files.len() as u64;
     for (done, source) in files.iter().enumerate() {
         task.progress(done as u64, total, "Copying files");
@@ -701,10 +714,15 @@ impl Core {
         let source = external.game_dir.clone();
         let left = left_behind(external);
         let skip: Vec<&str> = left.iter().map(String::as_str).collect();
-        tokio::task::block_in_place(|| {
-            copy_game_dir(&core, &source, &game, &skip, task)?;
+        let copied = tokio::task::block_in_place(|| {
+            copy_game_dir(&core, &source, &game, &skip, true, task)?;
             core.trail(&id).mark("Imported", WaymarkKind::Import)
-        })?;
+        });
+        if let Err(error) = copied {
+            // Otherwise it looks finished, and isn't offered for import again.
+            self.discard_new_instance(&id);
+            return Err(error);
+        }
         Ok(instance)
     }
 }
@@ -712,6 +730,24 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copying_leaves_out_world_locks_and_reports_what_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(dir.path().join("data"), crate::event::silent()).unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        fs::create_dir_all(from.join("saves/Home")).unwrap();
+        fs::write(from.join("saves/Home/level.dat"), b"x").unwrap();
+        fs::write(from.join("saves/Home/session.lock"), b"x").unwrap();
+        let task = Task::start(&core.events, "Copying");
+        copy_game_dir(&core, &from, &to, &[], true, &task).unwrap();
+        assert!(to.join("saves/Home/level.dat").is_file());
+        assert!(!to.join("saves/Home/session.lock").exists());
+        // Something in the way of a file, so it can't be written.
+        fs::remove_file(to.join("saves/Home/level.dat")).unwrap();
+        fs::create_dir(to.join("saves/Home/level.dat")).unwrap();
+        assert!(copy_game_dir(&core, &from, &to, &[], true, &task).is_err());
+    }
 
     #[test]
     fn reads_atlauncher_and_gdlauncher_instances() {
