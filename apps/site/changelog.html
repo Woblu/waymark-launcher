@@ -3,7 +3,6 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
     <title>Changelog, Waymark Launcher</title>
     <meta name="description" content="What changed in each version of Waymark Launcher." />
     <link rel="icon" href="/assets/favicon.png" />
@@ -11,17 +10,19 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <header class="top">
-      <div class="wrap">
-        <a class="home" href="/"><img src="/assets/logo-512.png" alt="" width="32" height="32" />Waymark Launcher</a>
-        <nav aria-label="Main">
-          <a href="/install">Install</a>
-          <a href="/changelog" aria-current="page">Changelog</a>
-          <a href="https://github.com/Woblu/waymark-launcher/issues">Report a bug</a>
-          <a href="https://github.com/Woblu/waymark-launcher">Source code</a>
-        </nav>
-      </div>
-    </header>
+    <div class="scene low">
+      <header class="top">
+        <div class="wrap">
+          <a class="home" href="/"><img src="/assets/logo-512.png" alt="" width="32" height="32" />Waymark Launcher</a>
+          <nav aria-label="Main">
+            <a href="/install">Install</a>
+            <a href="/changelog" aria-current="page">Changelog</a>
+            <a href="https://github.com/Woblu/waymark-launcher/issues">Report a bug</a>
+            <a href="https://github.com/Woblu/waymark-launcher">Source code</a>
+          </nav>
+        </div>
+      </header>
+    </div>
 
     <main class="wrap page">
       <h1>Changelog</h1>
@@ -44,6 +45,7 @@
         <h3>Changed</h3>
         <ul>
           <li>One thing at a time happens to an instance. Mods can't be switched, updated or removed while the game is running or starting, or during another change.</li>
+          <li>Updates stay on finished versions. A mod is only offered a beta if the version you have is a beta too.</li>
           <li>When an update stops the game from starting, only the mods that broke it go back. The other updates stay, and the broken versions aren't offered again until a newer one is out.</li>
           <li>If the game didn't start before the update either, the update stays and you're told so.</li>
           <li>The Find a crash button is gone from the Mods tab, now that the crash window does the work.</li>
@@ -67,11 +69,13 @@
           <li>Friends signed you out when the friends server had a problem or you were offline for a moment.</li>
           <li>Closing one hosted server could cut friends off from another.</li>
           <li>A crash could be explained with an old session's log.</li>
+          <li>After a crash, a mod that another one only recommends could be reported as missing.</li>
           <li>Hardcore worlds from the newest Minecraft versions weren't shown as hardcore.</li>
           <li>A switch stayed where you pressed it when the change behind it failed.</li>
           <li>Saving an instance's settings twice could undo a change made somewhere else in between.</li>
           <li>Copying or moving an instance to a group forgot what you typed if you switched to another window.</li>
           <li>Pressing Play twice quickly showed an error.</li>
+          <li>In a small window, the player count in the server list ran under the buttons.</li>
           <li>Pages for some mods and servers didn't open when they listed the same link or picture twice.</li>
         </ul>
       </section>
@@ -314,7 +318,6 @@
       <!-- end of releases -->
     </main>
 
-    <div class="dusk" role="img" aria-label="Pixel art of lit stone markers crossing dark hills at dusk"></div>
     <footer class="foot">
       <div class="wrap">
         <nav aria-label="More">

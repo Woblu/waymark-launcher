@@ -3,11 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
-    <title>Waymark Launcher for Minecraft: Java Edition</title>
-    <meta name="description" content="A launcher for Minecraft: Java Edition that keeps a history of every instance, so a bad mod update can be undone." />
+    <title>Waymark Launcher for Minecraft Java Edition</title>
+    <meta name="description" content="A free Minecraft Java Edition launcher for mods, modpacks and very old versions. If something breaks your game, you can go back to the setup that worked." />
     <meta property="og:title" content="Waymark Launcher" />
-    <meta property="og:description" content="A launcher for Minecraft: Java Edition that keeps a history of every instance, so a bad mod update can be undone." />
+    <meta property="og:description" content="A free Minecraft Java Edition launcher for mods, modpacks and very old versions. If something breaks your game, you can go back to the setup that worked." />
     <meta property="og:url" content="https://waymark-launcher.vercel.app/" />
     <meta property="og:type" content="website" />
     <meta property="og:image" content="https://waymark-launcher.vercel.app/assets/0.6/preview.png" />
@@ -19,124 +18,115 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <header class="top">
-      <div class="wrap">
-        <a class="home" href="/"><img src="/assets/logo-512.png" alt="" width="32" height="32" />Waymark Launcher</a>
-        <nav aria-label="Main">
-          <a href="/install">Install</a>
-          <a href="/changelog">Changelog</a>
-          <a href="https://github.com/Woblu/waymark-launcher/issues">Report a bug</a>
-          <a href="https://github.com/Woblu/waymark-launcher">Source code</a>
-        </nav>
-      </div>
-    </header>
+    <div class="scene tall">
+      <header class="top">
+        <div class="wrap">
+          <a class="home" href="/"><img src="/assets/logo-512.png" alt="" width="32" height="32" />Waymark Launcher</a>
+          <nav aria-label="Main">
+            <a href="/install">Install</a>
+            <a href="/changelog">Changelog</a>
+            <a href="https://github.com/Woblu/waymark-launcher/issues">Report a bug</a>
+            <a href="https://github.com/Woblu/waymark-launcher">Source code</a>
+          </nav>
+        </div>
+      </header>
 
-    <main>
-      <section class="wrap intro">
-        <h1>A Minecraft launcher that can undo a bad mod update</h1>
-        <p class="lede">Waymark Launcher runs Minecraft: Java Edition, with mods and modpacks from Modrinth, CurseForge and three other stores. It keeps a history of every instance, so when something breaks you can go back to when it worked.</p>
+      <div class="wrap intro">
+        <h1>Waymark Launcher</h1>
+        <p class="lede">A free Minecraft launcher for mods, modpacks and very old versions. If something breaks your game, you can go back to the setup that worked.</p>
         <div class="get">
           <a class="button" href="/download">Download for Windows</a>
-          <p>64-bit installer, about 7 MB<br /><a href="/install">Linux, macOS and how to install</a></p>
+          <p>64-bit, 7 MB<br /><a href="/install">Linux and macOS</a></p>
         </div>
-      </section>
+      </div>
+    </div>
 
+    <main>
       <figure class="wrap">
-        <img src="/assets/0.6/library.webp" alt="The library: the last played instance at the top, a world to jump back into, and a grid of instances, each with its own pixel art landscape" width="2480" height="1580" fetchpriority="high" />
-        <figcaption>The library. All pictures on this page show sample instances.</figcaption>
+        <img src="/assets/0.6/library.webp" alt="The library, with an instance called Survival at the top and eight below it, including Create+, Better MC, Cobblemon and Beta 1.7.3" width="2480" height="1760" />
+        <figcaption>Your library. Every instance gets its own landscape, drawn from its name.</figcaption>
       </figure>
 
-      <section class="part">
-        <div class="wrap">
-          <h2>When a mod breaks the game</h2>
-          <p>Waymark Launcher reads the crash report on your own computer, says what went wrong, and offers a way out.</p>
-
-          <div class="row">
-            <div>
-              <h3>It names the mod</h3>
-              <p>The crash window lists the mods the crash points at, using the crash report and what's inside each mod. You can turn one off or put it back to the version you had before, right there.</p>
-              <p>If the report doesn't say enough, Waymark Launcher can look for the mod itself. It starts a copy of the instance out of sight, without your worlds, and tries different mods until it finds the one that stops the game from starting. This part only works on Windows for now.</p>
-            </div>
-            <img class="dialog" src="/assets/0.6/crash.webp" alt="The crash window for an instance called Emberfall. It names Iris Shaders and Sodium, with buttons to go back to an earlier version, turn a mod off, or have the mod found." width="1080" height="826" loading="lazy" />
+      <section class="wrap part">
+        <h2>Modpacks</h2>
+        <div class="row pair">
+          <div>
+            <p>You can install packs from Modrinth, CurseForge, Feed The Beast, ATLauncher and Technic, or open a pack file somebody sent you. Mods you already have in another instance don't download twice.</p>
+            <p>If you made a pack yourself, save it as a file and send it to whoever you like. Your settings go with it, and so do mods that aren't on any store. When every mod is on Modrinth or CurseForge, you can send a short code instead.</p>
+            <img src="/assets/0.6/share.webp" alt="The Share window, which can save a pack file or copy a code. Under the code it lists two custom mods that were left out." width="1036" height="1096" loading="lazy" />
           </div>
-
-          <div class="row">
-            <div>
-              <h3>One bad update doesn't undo the rest</h3>
-              <p>After an update on Windows, Waymark Launcher checks that the game still starts, on a hidden desktop so it can't get in your way. If it doesn't, only the mods that broke it go back. The other updates stay, and the broken version isn't offered again until a newer one is out.</p>
-              <p>New releases wait 48 hours before they're offered. Stolen author accounts have been used to spread malware through mod updates, and a short wait gives people time to notice. You can change the wait or turn it off.</p>
-            </div>
-            <img src="/assets/0.6/kept.webp" alt="The Mods tab, with a message saying Iris Shaders was put back to 1.8.6 because the new version stopped the game from starting, and that the other updates stayed" width="2048" height="1360" loading="lazy" />
-          </div>
-
-          <div class="row">
-            <div>
-              <h3>Every change can be undone</h3>
-              <p>Waymark Launcher records an instance's mods and config files when they change, and again before you play. Each record is called a waymark. Pick an earlier one and the instance goes back to it, and the state you left stays in the list.</p>
-              <p>Worlds are kept out of this, because undoing a mod shouldn't rewind your saves. They get backups of their own, made the first time you play after your mods change.</p>
-            </div>
-            <img src="/assets/0.6/trail.webp" alt="The Waymarks tab: a list of recorded changes, such as Installed Create and 3 dependencies, with the files each one added, removed or changed" width="2048" height="1360" loading="lazy" />
+          <div>
+            <p>Some pack files bring mods that Modrinth has never seen. Nobody has scanned those for malware, so you get a list of them before anything installs. Only go ahead if you trust the person who made the pack.</p>
+            <img src="/assets/0.6/warning.webp" alt="A window titled Check this pack before installing. It says the pack has 2 program files that aren't on Modrinth and lists them." width="1036" height="659" loading="lazy" />
           </div>
         </div>
       </section>
 
-      <section class="part band">
-        <div class="wrap">
-          <h2>Modpacks, including the ones no store has</h2>
-          <p>Install packs from Modrinth, CurseForge, Feed The Beast, ATLauncher and Technic, or open a pack file someone sent you. Files your other instances already have aren't downloaded again.</p>
-          <div class="row pair">
-            <div>
-              <h3>Share your own</h3>
-              <p>A pack file carries your settings and your custom mods along with everything else. It can also hold every mod itself, so whoever opens it needs no store. For a pack made only of store mods, a short code does the job.</p>
-              <img src="/assets/0.6/share.webp" alt="The Share window, which can save a pack file or copy a code. Under the code it lists two custom mods that were left out." width="1040" height="1102" loading="lazy" />
-            </div>
-            <div>
-              <h3>Look before you install</h3>
-              <p>When a pack brings mods Modrinth doesn't know, you see their names before anything is installed. Nobody has scanned those files, and a mod can do anything on your computer that you can.</p>
-              <img src="/assets/0.6/warning.webp" alt="A window titled Check this pack before installing. It says the pack has 2 program files that aren't on Modrinth and lists them." width="1040" height="665" loading="lazy" />
-            </div>
-          </div>
+      <section class="wrap part row">
+        <div>
+          <h2>Crashes</h2>
+          <p>When Minecraft crashes, you get a window with the mods that most likely caused it. Turn one off, or put it back to the version you had before, and try again.</p>
+          <p>Sometimes the crash report doesn't say. On Windows, Waymark Launcher can then start a copy of your instance in the background, without your worlds, and switch mods off until it finds the bad one.</p>
         </div>
+        <img class="dialog" src="/assets/0.6/crash.webp" alt="The crash window for an instance called Survival. It names Iris Shaders and Sodium, with buttons to go back to an earlier version, turn a mod off, or have the mod found." width="1076" height="820" loading="lazy" />
       </section>
 
-      <section class="part">
-        <div class="wrap">
-          <h2>What it works with</h2>
-          <table class="facts">
-            <tbody>
-            <tr><th scope="row">Minecraft</th><td>Every release and snapshot Mojang lists, plus 215 older builds its launcher leaves out, back to May 2009. Those come from <a href="https://betacraft.uk/">BetaCraft</a> and <a href="https://omniarchive.net/">Omniarchive</a>.</td></tr>
-            <tr><th scope="row">Mod loaders</th><td>Fabric, Quilt, NeoForge, Forge from Minecraft 1.2.5, Legacy Fabric, Babric, Ornithe, LiteLoader, Rift and Cleanroom</td></tr>
-            <tr><th scope="row">Mods and packs</th><td>Modrinth and CurseForge for mods. Those two, Feed The Beast, ATLauncher and Technic for modpacks. If a CurseForge author has blocked other launchers, you download that file from their page.</td></tr>
-            <tr><th scope="row">Moving over</th><td>Copies instances from Prism Launcher, MultiMC, ATLauncher, GDLauncher, the CurseForge app, the Modrinth App and the Minecraft Launcher, with worlds, settings and time played. The originals stay as they are.</td></tr>
-            <tr><th scope="row">Servers</th><td>A list of public servers from Modrinth that sets up the right mods when you join, and servers you can host from your own computer</td></tr>
-            <tr><th scope="row">Friends</th><td>Optional. See who’s online, send an instance, and let friends join a server you host. It needs a username and password, and no email address.</td></tr>
-            <tr><th scope="row">Java</th><td>Installed for you, in the version each Minecraft version needs</td></tr>
-            <tr><th scope="row">Systems</th><td>Windows and Linux. There are macOS builds too, but nobody has tested them on a real Mac yet.</td></tr>
-            <tr><th scope="row">Languages</th><td>English, and machine translations into Spanish, Portuguese, French, German, Russian and Chinese</td></tr>
-            </tbody>
-          </table>
+      <section class="wrap part row">
+        <div>
+          <h2>Updates</h2>
+          <p>On Windows, the game gets a test start in the background after you update your mods. If one of them stops it from loading, that mod goes back to its old version and the rest stay updated.</p>
+          <p>Brand new mod versions show up after 48 hours. Stolen accounts have been used to put malware in mod updates before, and the wait gives people time to notice. You can change the wait in Settings.</p>
         </div>
+        <img src="/assets/0.6/updates.webp" alt="The Mods tab of an instance, with Sodium, Lithium, Iris Shaders and others, and a button that says Update 6 mods" width="2200" height="1442" loading="lazy" />
       </section>
 
-      <section class="part band">
-        <div class="wrap">
-          <div class="row pair">
-            <div>
-              <h3>What you need</h3>
-              <p>A Microsoft account that owns Minecraft: Java Edition. Waymark Launcher checks that when you sign in and each time you play, and the game won't start without it. Without internet, an account checked in the last 30 days can still play.</p>
-              <p>There are no ads and no tracking. The <a href="/privacy">privacy policy</a> lists every service the app talks to.</p>
-            </div>
-            <div>
-              <h3>Who makes it</h3>
-              <p>Waymark Launcher is made by one person, Woblu, who started it in October 2026. It's young, so expect rough edges and please <a href="https://github.com/Woblu/waymark-launcher/issues">report them</a>.</p>
-              <p>It's written with a lot of help from Claude, an AI model made by Anthropic. Woblu decides what goes in and tests each release on Windows and Linux before publishing it. The <a href="https://github.com/Woblu/waymark-launcher">source code</a> is public under the GPL 3.0 license.</p>
-            </div>
-          </div>
+      <section class="wrap part row">
+        <div>
+          <h2>Going back</h2>
+          <p>Each time your mods or config files change, Waymark Launcher saves the setup as a waymark. Click an older one to get that setup back. If you change your mind, the newer one is still in the list.</p>
+          <p>Your worlds aren't touched when you do this. They have separate backups, made the first time you play after changing mods.</p>
         </div>
+        <img src="/assets/0.6/trail.webp" alt="The Waymarks tab, a list of saved setups with names like Installed Distant Horizons, and how many files each one changed" width="2200" height="1520" loading="lazy" />
+      </section>
+
+      <section class="wrap part row">
+        <div>
+          <h2>Servers and friends</h2>
+          <p>The server list comes from Modrinth. If a server needs mods, pressing Join installs them first.</p>
+          <p>You can also run a server on your own computer. Friends you add in the app can join it, and you can send them your instances.</p>
+          <p>Adding friends needs a Waymark account, which is only a username and a password. Everything else works without one.</p>
+        </div>
+        <img src="/assets/0.6/servers.webp" alt="The server list, with search, filters and a Join button on each server" width="2480" height="1860" loading="lazy" />
+      </section>
+
+      <section class="wrap part">
+        <h2>Old versions</h2>
+        <p>Besides everything in the Minecraft Launcher, there are 215 builds it doesn't list, from May 2009 onwards. They come from <a href="https://omniarchive.net/">Omniarchive</a> and <a href="https://betacraft.uk/">BetaCraft</a>, two projects that track down lost versions of the game.</p>
+      </section>
+
+      <section class="wrap part">
+        <h2>Details</h2>
+        <table class="facts">
+          <tbody>
+            <tr><th scope="row">Mod loaders</th><td>Fabric, Quilt, NeoForge, Forge (Minecraft 1.2.5 and up), Legacy Fabric, Babric, Ornithe, LiteLoader, Rift, Cleanroom</td></tr>
+            <tr><th scope="row">Imports from</th><td>Prism Launcher, MultiMC, ATLauncher, GDLauncher, the CurseForge app, the Modrinth App and the Minecraft Launcher. Your instances are copied, so the old launcher keeps working.</td></tr>
+            <tr><th scope="row">Runs on</th><td>Windows and Linux. There's a macOS version, but nobody has tried it on a real Mac yet.</td></tr>
+            <tr><th scope="row">Java</th><td>Downloaded for you</td></tr>
+            <tr><th scope="row">Languages</th><td>English. Spanish, Portuguese, French, German, Russian and Chinese are machine translated.</td></tr>
+            <tr><th scope="row">Account</th><td>You need a Microsoft account that owns Minecraft Java Edition. You can play offline for 30 days after it was last checked.</td></tr>
+            <tr><th scope="row">CurseForge</th><td>Some authors don't allow downloads from other launchers. For those mods, you get a link to the page and download the file yourself.</td></tr>
+            <tr><th scope="row">Price</th><td>Free, with no ads and no tracking. The <a href="/privacy">privacy policy</a> lists every service the app connects to.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="wrap part">
+        <h2>About</h2>
+        <p>Waymark Launcher is made by one person, Woblu, and was started in October 2026. A lot of the code is written with Claude, an AI model. Woblu decides what goes in and tries every release on Windows and Linux before it goes out. The code is <a href="https://github.com/Woblu/waymark-launcher">on GitHub</a> under the GPL 3.0 license.</p>
+        <p>It's still new and you may run into bugs. <a href="https://github.com/Woblu/waymark-launcher/issues">Report them here</a>.</p>
       </section>
     </main>
 
-    <div class="dusk" role="img" aria-label="Pixel art of lit stone markers crossing dark hills at dusk"></div>
     <footer class="foot">
       <div class="wrap">
         <nav aria-label="More">

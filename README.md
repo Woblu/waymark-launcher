@@ -1,6 +1,6 @@
 # Waymark Launcher
 
-A launcher for Minecraft: Java Edition that keeps a history of every instance. Each change to an instance's mods and config files leaves a waymark you can go back to, so a bad mod update can be undone. Worlds aren't part of waymarks. They're backed up instead, the first time you play after your mods change.
+A launcher for Minecraft Java Edition that keeps a history of every instance. Each change to an instance's mods and config files leaves a waymark you can go back to, so a bad mod update can be undone. Worlds aren't part of waymarks. They're backed up instead, the first time you play after your mods change.
 
 Download it from [waymark-launcher.vercel.app](https://waymark-launcher.vercel.app) or the [latest release](https://github.com/Woblu/waymark-launcher/releases/latest). [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
 
