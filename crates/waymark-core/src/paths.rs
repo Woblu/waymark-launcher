@@ -5,6 +5,9 @@ use directories::BaseDirs;
 use crate::brand::DATA_DIR_NAME;
 use crate::error::{Error, Result};
 
+/// How the id of a scratch copy starts. No instance's id can hold a dot.
+pub(crate) const TRIAL: &str = ".trial-";
+
 /// The layout of the data directory. Game versions, libraries and assets are
 /// shared by every instance. `versions/` and `libraries/` deliberately match a
 /// vanilla `.minecraft`, because the Forge and NeoForge installers write there.
@@ -77,7 +80,14 @@ impl Paths {
     }
 
     pub fn instance(&self, id: &str) -> PathBuf {
+        // Scratch copies live apart, so nothing that lists instances ever sees one.
+        if id.starts_with(TRIAL) {
+            return self.trials().join(id);
+        }
         self.instances().join(id)
+    }
+    pub(crate) fn trials(&self) -> PathBuf {
+        self.root.join("trials")
     }
     pub fn game(&self, id: &str) -> PathBuf {
         self.instance(id).join("game")

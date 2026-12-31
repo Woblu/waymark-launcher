@@ -1,20 +1,18 @@
 //! What the UI needs to draw, gathered in one call so opening the launcher
 //! doesn't take a separate request for every instance.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::Core;
-use crate::bisect::{Bisect, Step, Verdict};
 use crate::error::{Error, Result};
 use crate::instance::{Instance, LaunchOptions};
-use crate::lock::{LoaderKind, Lockfile};
-use crate::waymarks::WaymarkKind;
+use crate::lock::LoaderKind;
 
-pub(crate) const BISECT_FILE: &str = ".waymarks/bisect.json";
+const OLD_SEARCH: &str = ".waymarks/bisect.json";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,7 +24,6 @@ pub struct LibraryEntry {
     #[serde(with = "time::serde::rfc3339::option")]
     pub last_waymark: Option<OffsetDateTime>,
     pub running: bool,
-    pub bisecting: bool,
     /// The store project this instance's modpack came from, as `source:id`.
     pub pack_project: Option<String>,
     /// Whether LegacyFix is on, only for the releases that run with or without it.
@@ -62,33 +59,6 @@ pub struct InstancePatch {
     pub server: Option<Option<crate::instance::ServerLink>>,
 }
 
-/// One point in a bisect, in terms the player can act on.
-#[derive(Clone, Debug, Serialize)]
-#[serde(
-    tag = "status",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum BisectView {
-    Testing {
-        round: u32,
-        estimate: u32,
-        enabled: usize,
-        total: usize,
-    },
-    Found {
-        culprits: Vec<String>,
-    },
-    NotAMod,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedBisect {
-    search: Bisect,
-    /// Which mods were on before the search began.
-    original: Vec<String>,
-}
-
 impl Core {
     pub fn library(&self) -> Result<Vec<LibraryEntry>> {
         let mut entries = Vec::new();
@@ -110,11 +80,6 @@ impl Core {
                 waymarks: trail.len(),
                 last_waymark: trail.last().map(|w| w.at),
                 running: self.game_running(&instance.id),
-                bisecting: self
-                    .paths
-                    .instance(&instance.id)
-                    .join(BISECT_FILE)
-                    .is_file(),
                 pack_project: self.pack_project(&instance.id),
                 legacy_fixes: (instance.loader.kind == LoaderKind::Vanilla
                     && crate::old_versions::mojang_release(&instance.minecraft).is_some())
@@ -152,129 +117,30 @@ impl Core {
         Ok(instance)
     }
 
-    /// Switches exactly the mods in `enabled` on and the rest off.
-    fn apply_mod_set(&self, id: &str, enabled: &HashSet<&str>) -> Result<()> {
-        self.switch_mods(id, |entry| enabled.contains(entry.hash.as_str()))?;
-        Ok(())
-    }
-
-    fn apply_step(
-        &self,
-        id: &str,
-        step: &Step,
-        total: usize,
-        lock: &Lockfile,
-    ) -> Result<BisectView> {
-        match step {
-            Step::Test {
-                enabled,
-                round,
-                estimate,
-                ..
-            } => {
-                self.apply_mod_set(id, &enabled.iter().map(String::as_str).collect())?;
-                Ok(BisectView::Testing {
-                    round: *round,
-                    estimate: *estimate,
-                    enabled: enabled.len(),
-                    total,
-                })
+    /// Crash searches used to switch the instance's own mods on and off between
+    /// launches. One that was never finished is ended here, with every mod back as it was.
+    pub(crate) fn end_old_searches(&self) {
+        #[derive(Deserialize)]
+        struct Saved {
+            original: HashSet<String>,
+        }
+        for instance in self.instances().unwrap_or_default() {
+            let path = self.paths.instance(&instance.id).join(OLD_SEARCH);
+            let Ok(bytes) = fs::read(&path) else { continue };
+            let ended = serde_json::from_slice::<Saved>(&bytes)
+                .map_err(Error::from)
+                .and_then(|saved| {
+                    self.switch_mods(&instance.id, |entry| saved.original.contains(&entry.hash))
+                });
+            match ended {
+                Ok(_) => {
+                    let _ = fs::remove_file(path);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, instance = instance.id, "could not end an old crash search");
+                }
             }
-            Step::Found { culprits } => Ok(BisectView::Found {
-                culprits: culprits
-                    .iter()
-                    .filter_map(|hash| lock.find(hash).map(|m| m.name.clone()))
-                    .collect(),
-            }),
-            Step::NotAMod => Ok(BisectView::NotAMod),
         }
-    }
-
-    pub fn start_bisect(&self, id: &str) -> Result<BisectView> {
-        self.trail(id)
-            .mark("Before searching for a crash", WaymarkKind::Automatic)?;
-        let lock = self.lockfile(id)?;
-        let active: Vec<_> = lock.mods.iter().filter(|m| m.enabled).collect();
-        if active.is_empty() {
-            return Err(Error::Other("this instance has no mods switched on".into()));
-        }
-        let requires: BTreeMap<String, Vec<String>> = active
-            .iter()
-            .map(|m| (m.hash.clone(), m.requires.clone()))
-            .collect();
-        let original: Vec<String> = active.iter().map(|m| m.hash.clone()).collect();
-        let search = Bisect::new(original.clone(), requires);
-        let view = self.apply_step(id, &search.step(), original.len(), &lock)?;
-        self.save_bisect(id, &SavedBisect { search, original })?;
-        Ok(view)
-    }
-
-    pub fn report_bisect(&self, id: &str, verdict: Verdict) -> Result<BisectView> {
-        let mut saved = self.load_bisect(id)?;
-        let lock = self.lockfile(id)?;
-        let step = saved.search.report(verdict);
-        let view = self.apply_step(id, &step, saved.original.len(), &lock)?;
-        if matches!(step, Step::Test { .. }) {
-            self.save_bisect(id, &saved)?;
-        } else {
-            let keep: HashSet<&str> = saved.original.iter().map(String::as_str).collect();
-            let culprits: HashSet<&str> = match &step {
-                Step::Found { culprits } => culprits.iter().map(String::as_str).collect(),
-                _ => HashSet::new(),
-            };
-            // The culprit stays off, so the instance works again straight away.
-            self.apply_mod_set(id, &keep.difference(&culprits).copied().collect())?;
-            let _ = fs::remove_file(self.paths.instance(id).join(BISECT_FILE));
-        }
-        Ok(view)
-    }
-
-    /// Gives up on a search and puts every mod back as it was.
-    pub fn cancel_bisect(&self, id: &str) -> Result<()> {
-        let saved = self.load_bisect(id)?;
-        self.apply_mod_set(id, &saved.original.iter().map(String::as_str).collect())?;
-        fs::remove_file(self.paths.instance(id).join(BISECT_FILE))?;
-        Ok(())
-    }
-
-    pub fn bisect_status(&self, id: &str) -> Result<Option<BisectView>> {
-        if !self.paths.instance(id).join(BISECT_FILE).is_file() {
-            return Ok(None);
-        }
-        let saved = self.load_bisect(id)?;
-        let lock = self.lockfile(id)?;
-        match saved.search.step() {
-            Step::Test {
-                enabled,
-                round,
-                estimate,
-                ..
-            } => Ok(Some(BisectView::Testing {
-                round,
-                estimate,
-                enabled: enabled.len(),
-                total: saved.original.len(),
-            })),
-            step => self
-                .apply_step(id, &step, saved.original.len(), &lock)
-                .map(Some),
-        }
-    }
-
-    fn save_bisect(&self, id: &str, saved: &SavedBisect) -> Result<()> {
-        fs::write(
-            self.paths.instance(id).join(BISECT_FILE),
-            serde_json::to_vec(saved)?,
-        )?;
-        Ok(())
-    }
-
-    fn load_bisect(&self, id: &str) -> Result<SavedBisect> {
-        let path = self.paths.instance(id).join(BISECT_FILE);
-        if !path.is_file() {
-            return Err(Error::NotFound("a running crash search".into()));
-        }
-        Ok(serde_json::from_slice(&fs::read(path)?)?)
     }
 }
 
@@ -282,6 +148,7 @@ impl Core {
 mod tests {
     use super::*;
     use crate::lock::{Loader, LoaderKind, LockedMod, Origin, Side, Source};
+    use crate::waymarks::WaymarkKind;
 
     /// Settings saved as `null` go back to their defaults, and missing ones stay put.
     #[test]
@@ -388,43 +255,17 @@ mod tests {
     }
 
     #[test]
-    fn a_search_runs_end_to_end_and_leaves_the_culprit_off() {
-        let (_dir, core, id) = setup(&["a", "b", "bad", "d"]);
-        let mut view = core.start_bisect(&id).unwrap();
-        while let BisectView::Testing { .. } = view {
-            let verdict = if enabled(&core, &id).contains(&"bad".to_string()) {
-                Verdict::Crashes
-            } else {
-                Verdict::Works
-            };
-            view = core.report_bisect(&id, verdict).unwrap();
-        }
-        let BisectView::Found { culprits } = view else {
-            panic!("expected a culprit")
-        };
-        assert_eq!(culprits, ["bad"]);
-        assert_eq!(enabled(&core, &id), ["a", "b", "d"]);
-        assert!(core.bisect_status(&id).unwrap().is_none());
-    }
-
-    #[test]
-    fn cancelling_puts_every_mod_back() {
-        let (_dir, core, id) = setup(&["a", "b", "c", "d"]);
-        core.start_bisect(&id).unwrap();
-        assert!(enabled(&core, &id).is_empty());
-        core.cancel_bisect(&id).unwrap();
-        assert_eq!(enabled(&core, &id).len(), 4);
-    }
-
-    #[test]
-    fn a_running_search_survives_a_restart() {
-        let (dir, core, id) = setup(&["a", "b"]);
-        core.start_bisect(&id).unwrap();
-        let reopened = Core::new(dir.path(), crate::event::silent()).unwrap();
-        assert!(matches!(
-            reopened.bisect_status(&id).unwrap(),
-            Some(BisectView::Testing { .. })
-        ));
+    fn an_unfinished_search_from_an_older_version_is_ended() {
+        let (_dir, core, id) = setup(&["a", "b", "off"]);
+        core.set_mod_enabled(&id, "off", false).unwrap();
+        // Halfway through, with half of them off.
+        core.set_mod_enabled(&id, "b", false).unwrap();
+        let file = core.paths.instance(&id).join(OLD_SEARCH);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, br#"{"search":{"round":3},"original":["a","b"]}"#).unwrap();
+        core.end_old_searches();
+        assert_eq!(enabled(&core, &id), ["a", "b"]);
+        assert!(!file.exists());
     }
 
     #[test]

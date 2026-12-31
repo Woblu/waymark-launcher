@@ -10,7 +10,7 @@
 
   let { entry, updates, onclose }: { entry: LibraryEntry; updates: ModUpdate[]; onclose: () => void } = $props();
 
-  let chosen = $state(untrack(() => new Set(updates.filter((update) => !update.held).map((update) => update.hash))));
+  let chosen = $state(untrack(() => new Set(updates.filter((update) => !update.held && !update.failed).map((update) => update.hash))));
   let versions = $state<Record<string, VersionRow[]>>({});
   let picked = $state<Record<string, string>>({});
   let changelogs = $state<Record<string, string>>({});
@@ -79,7 +79,7 @@
             <span class="name truncate">{update.name}</span>
           </button>
           <span class="versions truncate muted"><span>{update.current ?? 'Unknown version'}</span> → <span>{update.latest}</span></span>
-          {#if update.held}<span class="faint small" title="Too new to install under your Hold back setting">Held back</span>{/if}
+          {#if update.held}<span class="faint small" title="Too new to install under your Hold back setting">Held back</span>{:else if update.failed}<span class="faint small" title="The game didn't start with this version last time">Didn't start</span>{/if}
         </div>
         {#if open === update.hash}
           <div class="detail">

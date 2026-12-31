@@ -126,8 +126,8 @@ pub struct LockedMod {
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    /// Hashes of the mods this one needs, used to keep dependencies switched
-    /// on together during a bisect.
+    /// Hashes of the mods this one needs, so they're switched on and off together
+    /// when looking for one that crashes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
     /// The file's hash as published on Modrinth, which is how one request
@@ -231,6 +231,15 @@ impl Lockfile {
 
     pub fn find(&self, hash: &str) -> Option<&LockedMod> {
         self.mods.iter().find(|m| m.hash == hash)
+    }
+
+    /// Points everything that needed the file `from` at `to`, which replaced it.
+    pub(crate) fn follow(&mut self, from: &str, to: &str) {
+        for needed in self.mods.iter_mut().flat_map(|entry| &mut entry.requires) {
+            if needed == from {
+                *needed = to.to_string();
+            }
+        }
     }
 
     /// Brings the lockfile in line with the folders on disk, so files dropped

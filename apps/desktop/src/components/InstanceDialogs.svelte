@@ -28,6 +28,8 @@
   let format = $state<Format>('modrinth');
   let listFormat = $state<'text' | 'markdown' | 'csv'>('markdown');
   let version = $state('1.0.0');
+  /** Mods go inside the pack instead of being downloaded from a store by whoever opens it. */
+  let whole = $state(false);
   let busy = $state(false);
   let share = $state<ShareCode | null>(null);
 
@@ -83,12 +85,12 @@
     if (!target) return;
     busy = true;
     try {
-      const report = await api.exportPack(dialog.id, target, format, name.trim(), version.trim());
+      const report = await api.exportPack(dialog.id, target, format, name.trim(), version.trim(), whole && format === 'modrinth');
       const inside = report.bundled.length;
       const names = report.bundled.slice(0, 6).join(', ');
       const more = inside > 6 ? ', …' : '';
-      const detail = inside === 1 ? `Includes 1 file from your computer: ${names}` : inside ? `Includes ${inside} files from your computer: ${names}${more}` : undefined;
-      app.toast('good', 'Pack exported', detail);
+      const mixed = inside === 1 ? `Includes 1 file from your computer: ${names}` : inside ? `Includes ${inside} files from your computer: ${names}${more}` : undefined;
+      app.toast('good', dialog.kind === 'share' ? 'Pack file saved' : 'Pack exported', whole ? undefined : mixed);
       close();
     } catch (error) {
       app.fail(error, 'Could not export this instance');
@@ -96,6 +98,11 @@
     busy = false;
   }
 </script>
+
+{#snippet wholeBox()}
+  <label class="check"><input type="checkbox" bind:checked={whole} /> Put every mod inside the file</label>
+  <p class="form-hint">Makes a bigger file that needs nothing from a store. Many authors don't allow their mods to be passed on like this, so check before you post it anywhere.</p>
+{/snippet}
 
 {#if entry && dialog.kind === 'copy'}
   <Modal title="Copy instance" width={440} onclose={close}>
@@ -144,21 +151,27 @@
   </Modal>
 {:else if entry && dialog.kind === 'share'}
   <Modal title="Share {entry.name}" width={520} onclose={close}>
-    <p class="muted intro">Your friend pastes this under Import when adding an instance.</p>
-    {#if share}
-      <textarea class="field mono code" readonly rows="5" aria-label="Share code" value={share.code}></textarea>
-      {#if share.leftOut.length}
-        <p class="form-hint">
-          {share.leftOut.length > 6
-            ? `Left out because no store has them: ${share.leftOut.slice(0, 6).join(', ')}, and more.`
-            : `Left out because no store has them: ${share.leftOut.join(', ')}.`}
-        </p>
+    <form onsubmit={exportPack}>
+      <h3>With a file</h3>
+      <p class="muted">Has your mods, your settings and any files that aren't on a store. Your worlds stay out of it. Your friend opens it under Import when adding an instance.</p>
+      {@render wholeBox()}
+      <div class="send"><button class="btn primary" disabled={busy}>{busy ? 'Saving' : 'Save pack file'}</button></div>
+    </form>
+    <section>
+      <h3>With a code</h3>
+      <p class="muted">Short enough for a message, but it only has what's on Modrinth and CurseForge, without your settings. Your friend pastes it in the same place.</p>
+      {#if share}
+        <textarea class="field mono code" readonly rows="4" aria-label="Share code" value={share.code}></textarea>
+        {#if share.leftOut.length}
+          <p class="form-hint">
+            {share.leftOut.length > 6
+              ? `Left out because no store has them: ${share.leftOut.slice(0, 6).join(', ')}, and more.`
+              : `Left out because no store has them: ${share.leftOut.join(', ')}.`}
+          </p>
+        {/if}
       {/if}
-    {/if}
-    <div class="buttons">
-      <button class="btn" onclick={close}>Close</button>
-      <button class="btn primary" disabled={!share} onclick={copyCode}>Copy code</button>
-    </div>
+      <div class="send"><button class="btn" disabled={!share} onclick={copyCode}>Copy code</button></div>
+    </section>
   </Modal>
 {:else if entry && dialog.kind === 'export'}
   <Modal title="Export {entry.name}" width={480} onclose={close}>
@@ -174,6 +187,7 @@
           {#if format !== 'list'}
             <p class="form-hint">Files from Modrinth or CurseForge are linked. Anything else goes inside the pack.</p>
           {/if}
+          {#if format === 'modrinth'}{@render wholeBox()}{/if}
         </div>
       </div>
       {#if format === 'list'}
@@ -206,7 +220,8 @@
 <style>
   .check { display: flex; align-items: center; gap: 7px; padding-top: 6px; cursor: pointer; }
   .buttons { display: flex; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
-  .intro { margin-bottom: 10px; }
-  .code { height: auto; padding: 6px 9px; resize: none; word-break: break-all; }
-  .code + .buttons, .form-hint + .buttons { margin-top: 12px; }
+  h3 { margin-bottom: 4px; font-size: var(--text-m); font-weight: 600; }
+  section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .send { display: flex; justify-content: flex-end; margin-top: 10px; }
+  .code { height: auto; margin-top: 10px; padding: 6px 9px; resize: none; word-break: break-all; }
 </style>

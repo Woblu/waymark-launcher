@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bug, ChevronDown, ChevronRight, Download, Search, Trash2 } from '@lucide/svelte';
+  import { ChevronDown, ChevronRight, Download, Search, Trash2 } from '@lucide/svelte';
   import UpdateDialog from '../components/UpdateDialog.svelte';
   import VirtualList from '../components/VirtualList.svelte';
   import { api, iconUrl } from '../lib/api';
@@ -32,8 +32,9 @@
   /** The game holds its mods open, so they can't change under it. */
   const running = $derived(app.entry(id)?.running ?? false);
   const wait = $derived(running ? 'Close the game first.' : undefined);
-  const ready = $derived(updates.filter((u) => !u.held));
-  const held = $derived(updates.length - ready.length);
+  const ready = $derived(updates.filter((u) => !u.held && !u.failed));
+  const held = $derived(updates.filter((u) => u.held).length);
+  const failed = $derived(updates.filter((u) => u.failed && !u.held).length);
   const updatable = $derived(new Set(ready.map((u) => u.hash)));
   const groups = $derived([...new Set(mods.flatMap((m) => (m.group ? [m.group] : [])))].sort((a, b) => a.localeCompare(b)));
 
@@ -184,16 +185,6 @@
     }
   }
 
-  async function findCrash() {
-    try {
-      await api.startBisect(id);
-      app.contentTick++;
-      await app.refresh();
-    } catch (error) {
-      app.fail(error, 'Could not start the search');
-    }
-  }
-
   function origin(mod: LockedMod): string {
     if (mod.origin.kind === 'pack') return `From ${mod.origin.name}`;
     if (mod.origin.kind === 'dependency') return `Needed by ${mod.origin.of[0] ?? 'another mod'}`;
@@ -243,11 +234,9 @@
       </select>
       <span class="spacer"></span>
       {#if held}<span class="faint small">{held} held back as too new</span>{/if}
+      {#if failed}<span class="faint small" title="The game didn't start with these versions, so they went back">{failed === 1 ? '1 update skipped after a crash' : `${failed} updates skipped after a crash`}</span>{/if}
       {#if ready.length}
         <button class="btn primary" disabled={running} title={wait} onclick={() => (reviewing = true)}><Download size={16} /> Update {ready.length} {ready.length === 1 ? 'mod' : 'mods'}</button>
-      {/if}
-      {#if mods.length > 1}
-        <button class="btn" disabled={running} title={wait ?? 'Tests your mods in groups to find the one causing a crash'} onclick={findCrash}><Bug size={16} /> Find a crash</button>
       {/if}
     </div>
   {/if}

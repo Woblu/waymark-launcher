@@ -820,7 +820,7 @@ await step('copies an instance, files it in a folder and exports it', async () =
   await shot('30-instance-folder');
 
   const target = join(HOME, 'export-test.mrpack');
-  const report = await run(`window.__TAURI_INTERNALS__.invoke('export_pack', { id: 'e2e-copy', target: ${text(target)}, format: 'modrinth', name: 'Round Trip', version: '1.2.3' }).then(JSON.stringify)`);
+  const report = await run(`window.__TAURI_INTERNALS__.invoke('export_pack', { id: 'e2e-copy', target: ${text(target)}, format: 'modrinth', name: 'Round Trip', version: '1.2.3', whole: false }).then(JSON.stringify)`);
   const { linked } = JSON.parse(report);
   expect(linked === 2, `expected 2 linked mods, got ${report}`);
   expect(existsSync(target), 'the pack was not written');
@@ -971,11 +971,12 @@ await step('changes theme, shows screenshots and browses Feed The Beast', async 
 
 await step('shares an instance with a code', async () => {
   await run(`document.querySelector('[aria-label="More actions"]').click()`);
-  await click('Share with a code');
+  await click('Share');
   await waitFor('the code', `document.querySelector('[aria-label="Share code"]')?.value.startsWith('waymark1.')`, 10000);
   await shot('35-share-code');
   const code = await run(`document.querySelector('[aria-label="Share code"]').value`);
-  await click('Close');
+  expect(await run(hasText('Save pack file')), 'the dialog should offer a file too');
+  await run(`document.querySelector('[role="dialog"] [aria-label="Close"]').click()`);
   const made = await run(`window.__TAURI_INTERNALS__.invoke('install_share', { code: ${text(code)} }).then((r) => JSON.stringify({ id: r.instance.id, failed: r.failed }))`);
   const { id, failed } = JSON.parse(made);
   expect(failed.length === 0, `these failed: ${failed.join(', ')}`);
@@ -1058,20 +1059,57 @@ await step('shares a folder between instances', async () => {
   expect(!lstatSync(link).isSymbolicLink(), 'the folder is still linked');
 });
 
-await step('runs a crash search to the end', async () => {
+await step('shares a pack with a mod no store has, and warns before installing it', async () => {
+  // What a friend would send: everything inside the file, with one mod nobody else knows.
+  const own = join(modsDir(ID), 'my-own-mod.jar');
+  writeFileSync(own, 'made by hand');
+  const target = join(HOME, 'whole.mrpack');
+  const report = JSON.parse(await run(`window.__TAURI_INTERNALS__.invoke('instance_content', { id: ${text(ID)}, kind: 'mod' })
+    .then(() => window.__TAURI_INTERNALS__.invoke('export_pack', { id: ${text(ID)}, target: ${text(target)}, format: 'modrinth', name: 'Whole Pack', version: '1', whole: true })).then(JSON.stringify)`));
+  expect(report.linked === 0 && report.bundled.length >= 3, `every mod should be inside, got ${JSON.stringify(report)}`);
+
+  const made = () => readdirSync(join(HOME, 'instances')).find((name) => name.startsWith('whole-pack'));
+  const drop = () => run(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'tauri://drag-drop', payload: { paths: [${text(target)}], position: { x: 10, y: 10 } } }).then(() => true)`);
+  await drop();
+  await waitFor('the warning', hasText('Check this pack before installing'), 60000);
+  await shot('08-pack-warning');
+  const listed = await run(`document.querySelector('[role="dialog"] .files').innerText.trim()`);
+  expect(listed === 'mods/my-own-mod.jar', `only the unknown mod should be listed, got ${listed}`);
+  await click('Cancel');
+  await sleep(500);
+  expect(!made(), 'cancelling must not install anything');
+
+  await drop();
+  await waitFor('the warning again', hasText('Install anyway'), 60000);
+  await click('Install anyway');
+  await waitFor('the installed pack', `document.querySelector('.names h1')?.innerText === 'Whole Pack'`, 60000);
+  expect(modFiles(made()).includes('my-own-mod.jar'), `the mod is missing from ${modFiles(made()).join(', ')}`);
+  expect(!(await run(hasText('Check this pack before playing'))), 'it should only ask once');
+  expect(lockText(made()).includes('kind = "modrinth"'), 'mods Modrinth knows should be recognised');
+  await run(`window.__TAURI_INTERNALS__.invoke('delete_instance', { id: ${text(made())} }).then(() => true)`);
+  rmSync(own);
+  await run(`location.reload()`);
+  await sleep(1500);
+  await run(HELPERS);
+  await waitFor('the library', `document.querySelectorAll('.grid [data-instance]').length > 0`);
+  await openInstance('E2E Renamed');
   await tab('Mods');
-  await click('Find a crash');
-  await waitFor('the search banner', hasText('Crash search'));
-  await shot('08-crash-search');
-  for (let round = 0; round < 8; round++) {
-    await sleep(500);
-    if (await run(hasText('Found:'))) break;
-    const lithiumOn = await run(`e2e.modRow('Lithium').querySelector('.switch').checked`);
-    await click(lithiumOn ? 'It crashed' : 'It worked');
-  }
-  await waitFor('a result', hasText('Found: Lithium'));
-  expect(modFiles(ID).filter((f) => f.endsWith('.disabled')).length === 1, 'the culprit was not left switched off');
-  await click('Done');
+});
+
+await step('turns off the mod a crash points at', async () => {
+  const mods = JSON.parse(await run(`window.__TAURI_INTERNALS__.invoke('instance_content', { id: ${text(ID)}, kind: 'mod' }).then(JSON.stringify)`));
+  const lithium = mods.find((mod) => mod.name === 'Lithium');
+  expect(lithium?.enabled, 'Lithium should be on before this');
+  const crash = { findings: [], mods: [{ hash: lithium.hash, name: lithium.name, icon: null, version: lithium.version, previous: null }], canSearch: true, reportFile: null };
+  const event = { type: 'gameExited', instance: ID, code: 1, playedSecs: 4, crash };
+  await run(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'waymark://event', payload: ${JSON.stringify(event)} }).then(() => true)`);
+  await waitFor('the crash window', hasText('The crash points at this mod.'), 10000);
+  await shot('08-crash');
+  await run(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Turn off').click()`);
+  await waitFor('a way to try again', hasText('Play again'), 10000);
+  expect(modFiles(ID).some((f) => f.toLowerCase().startsWith('lithium') && f.endsWith('.disabled')), 'Lithium was not switched off');
+  expect(modFiles(ID).filter((f) => f.endsWith('.disabled')).length === 1, 'the other mods should stay on');
+  await run(`document.querySelector('[role="dialog"] [aria-label="Close"]').click()`);
 });
 
 await step('imports from another launcher when one is present', async () => {

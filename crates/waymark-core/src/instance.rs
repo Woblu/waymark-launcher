@@ -189,16 +189,6 @@ impl Core {
         id: &str,
         waymark: &str,
     ) -> Result<crate::waymarks::WaymarkSummary> {
-        let checking = self
-            .checks
-            .lock()
-            .expect("check list poisoned")
-            .contains_key(id);
-        if checking {
-            return Err(Error::Other(
-                "Close the game first. Its files can't change while it's running.".into(),
-            ));
-        }
         let _claim = self.claim(id)?;
         self.trail(id).restore(waymark)
     }

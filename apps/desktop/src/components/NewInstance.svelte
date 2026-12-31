@@ -197,11 +197,7 @@
     const path = await pickPackFile();
     if (!path) return;
     close();
-    try {
-      await app.packInstalled(await api.installPackFile(path));
-    } catch (error) {
-      app.fail(error, 'Could not install that pack');
-    }
+    await app.installPackFile(path);
   }
 </script>
 

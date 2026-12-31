@@ -8,8 +8,12 @@ import { listen } from '@tauri-apps/api/event';
 export type LoaderKind = 'vanilla' | 'fabric' | 'quilt' | 'forge' | 'neoforge' | 'legacyfabric' | 'babric' | 'ornithe' | 'liteloader' | 'rift' | 'cleanroom';
 export type ContentSource = 'modrinth' | 'curseforge' | 'ftb' | 'atlauncher' | 'technic';
 export type ContentKind = 'mod' | 'modpack' | 'resourcepack' | 'shader' | 'datapack';
-export type Verdict = 'crashes' | 'works';
-export type StartCheck = { result: 'passed' | 'unclear' | 'skipped' } | { result: 'undone' | 'failed'; reason: string };
+/** An update that went back: `version` is the one that didn't work, `back` the one it's on again. */
+export interface PutBack { name: string; version: string | null; back: string | null }
+export type StartCheck =
+  | { result: 'passed' | 'unclear' | 'skipped' }
+  | { result: 'undone' | 'failed' | 'alreadyBroken'; reason: string }
+  | { result: 'kept'; reason: string; undone: PutBack[]; kept: number };
 /** What Play runs, with the access token and the user folder left out. */
 export type LaunchCommand = { wrapper: string[]; java: string; args: string[]; env: [string, string][]; folder: string };
 /** A new instance from a pack, with any program files it carried itself instead of naming on a mod site. */
@@ -52,7 +56,6 @@ export interface LibraryEntry {
   waymarks: number;
   lastWaymark: string | null;
   running: boolean;
-  bisecting: boolean;
   packProject?: string | null;
 }
 
@@ -263,6 +266,8 @@ export interface ModUpdate {
   current?: string;
   latest: string;
   held: boolean;
+  /** The game didn't start with this version, so it went back. */
+  failed: boolean;
 }
 
 export interface UpdatePick { hash: string; version?: string }
@@ -420,10 +425,16 @@ export interface PackUpdateReport {
 
 export interface ServerExport { folder: string; mods: number; skipped: string[] }
 
-export type BisectView =
-  | { status: 'testing'; round: number; estimate: number; enabled: number; total: number }
-  | { status: 'found'; culprits: string[] }
-  | { status: 'notAMod' };
+/** A mod a crash points at. `previous` is the version to go back to, if it's still around. */
+export interface CrashMod { hash: string; name: string; icon: string | null; version: string | null; previous: string | null }
+
+export type CrashSearch =
+  | { result: 'found'; mods: CrashMod[]; needingThem: CrashMod[]; switchedOff: boolean }
+  | { result: 'notAMod'; reason: string }
+  | { result: 'startsFine' | 'unclear' | 'cancelled' | 'unavailable' };
+
+/** What a pack file holds, read before installing it. */
+export interface PackPreview { name: string; minecraft: string; loader: Loader; linked: number; unverified: string[] }
 
 export type Fix =
   | { kind: 'useJava'; major: number }
@@ -431,10 +442,10 @@ export type Fix =
   | { kind: 'updateDrivers' }
   | { kind: 'installMod'; id: string }
   | { kind: 'removeDuplicate'; id: string }
-  | { kind: 'runBisect' };
+  | { kind: 'lookAtMods' };
 
 export interface Finding { title: string; detail: string; suspects: string[]; fix: Fix }
-export interface CrashReport { findings: Finding[]; reportFile: string | null }
+export interface CrashReport { findings: Finding[]; mods: CrashMod[]; canSearch: boolean; reportFile: string | null }
 
 export type CoreEvent =
   | { type: 'taskStarted'; id: string; title: string }
@@ -508,6 +519,7 @@ export const api = {
   installContent: (id: string, source: ContentSource, project: string, kind: ContentKind, version?: string, world?: string) =>
     call<Waymark | null>('install_content', { id, source, project, kind, version, world }),
   installPack: (source: ContentSource, project: string) => call<PackResult>('install_pack', { source, project }),
+  inspectPack: (path: string) => call<PackPreview>('inspect_pack', { path }),
   installPackFile: (path: string) => call<PackResult>('install_pack_file', { path }),
   checkUpdates: (id: string) => call<ModUpdate[]>('check_updates', { id }),
   applyUpdates: (id: string, picks: UpdatePick[]) => call<Waymark | null>('apply_updates', { id, picks }),
@@ -520,10 +532,11 @@ export const api = {
   stopGame: (id: string) => call<void>('stop_game', { id }),
   externalInstances: () => call<ExternalInstance[]>('external_instances'),
   importExternal: (instance: ExternalInstance) => call<LibraryEntry>('import_external', { instance }),
-  startBisect: (id: string) => call<BisectView>('start_bisect', { id }),
-  reportBisect: (id: string, verdict: Verdict) => call<BisectView>('report_bisect', { id, verdict }),
-  cancelBisect: (id: string) => call<void>('cancel_bisect', { id }),
-  bisectStatus: (id: string) => call<BisectView | null>('bisect_status', { id }),
+  findCrash: (id: string) => call<CrashSearch>('find_crash', { id }),
+  cancelCheck: (id: string) => call<void>('cancel_check', { id }),
+  /** Switches off a crashing mod and gives the mods that went off with it for needing it. */
+  turnOffCrashing: (id: string, hash: string) => call<CrashMod[]>('turn_off_crashing', { id, hash }),
+  goBackAVersion: (id: string, hash: string, needingIt: string[]) => call<Waymark | null>('go_back_a_version', { id, hash, needingIt }),
   settings: () => call<Settings>('settings'),
   saveSettings: (settings: Settings) => call<void>('save_settings', { settings }),
   worlds: (id: string) => call<Worlds>('worlds', { id }),
@@ -543,8 +556,8 @@ export const api = {
   setInstanceGroup: (id: string, group: string | null) => call<LibraryEntry>('set_instance_group', { id, group }),
   setInstanceIcon: (id: string, picture: string | null) => call<LibraryEntry>('set_instance_icon', { id, picture }),
   createShortcut: (id: string) => call<string>('create_shortcut', { id }),
-  exportPack: (id: string, target: string, format: 'modrinth' | 'curseforge', name: string, version: string) =>
-    call<PackExport>('export_pack', { id, target, format, name, version }),
+  exportPack: (id: string, target: string, format: 'modrinth' | 'curseforge', name: string, version: string, whole: boolean) =>
+    call<PackExport>('export_pack', { id, target, format, name, version, whole }),
   modList: (id: string, format: 'text' | 'markdown' | 'csv') => call<string>('mod_list', { id, format }),
   addLocalFiles: (id: string, kind: ContentKind, paths: string[]) => call<Waymark | null>('add_local_files', { id, kind, paths }),
   logFiles: (id: string) => call<LogFile[]>('log_files', { id }),

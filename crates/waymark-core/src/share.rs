@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::Core;
 use crate::content::{ContentKind, ContentSource};
 use crate::error::{Error, Result};
-use crate::instance::{Instance, NewInstance};
+use crate::instance::Instance;
 use crate::lock::{Loader, Lockfile, SHELVES, Source};
+use crate::packs::listed::Listed;
 
 const PREFIX: &str = "waymark1.";
 /// Far more than any real instance, so a crafted code can't fill the memory.
@@ -164,7 +165,7 @@ fn decode(code: &str) -> Result<SharedInstance> {
 impl Core {
     pub fn share_code(&self, id: &str) -> Result<ShareCode> {
         let instance = self.instance(id)?;
-        let (shared, left_out) = describe(&instance.name, &self.lockfile(id)?);
+        let (shared, left_out) = describe(&instance.name, &self.lockfile_as_it_is(id)?);
         Ok(ShareCode {
             code: encode(&shared)?,
             left_out,
@@ -174,36 +175,39 @@ impl Core {
     /// Builds a new instance from a code.
     pub async fn install_share(&self, code: &str) -> Result<SharedResult> {
         let shared = decode(code)?;
-        let instance = self
-            .create_instance(NewInstance {
-                name: if shared.name.trim().is_empty() {
-                    "Shared instance".to_string()
-                } else {
-                    shared.name.clone()
-                },
-                minecraft: shared.minecraft.clone(),
-                loader: shared.loader.kind,
-                loader_version: shared.loader.version.clone(),
-            })
+        let name = match shared.name.trim() {
+            "" => "Shared instance",
+            name => name,
+        };
+        let items = listed(&shared.items);
+        let (instance, failed) = self
+            .install_listed(name, &shared.minecraft, &shared.loader, &items)
             .await?;
-        let mut failed = Vec::new();
-        for item in &shared.items {
-            if let Err(error) = self
-                .install_content(
-                    &instance.id,
-                    item.source,
-                    &item.project,
-                    item.kind,
-                    Some(&item.version),
-                    None,
-                )
-                .await
-            {
-                failed.push(format!("{}: {error}", item.project));
-            }
-        }
         Ok(SharedResult { instance, failed })
     }
+}
+
+/// CurseForge's ids are numbers, so one that isn't can't lead anywhere.
+fn listed(items: &[SharedItem]) -> Vec<Listed> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let source = match item.source {
+                ContentSource::CurseForge => Source::CurseForge {
+                    project: item.project.parse().ok()?,
+                    file: item.version.parse().ok()?,
+                },
+                _ => Source::Modrinth {
+                    project: item.project.clone(),
+                    version: item.version.clone(),
+                },
+            };
+            Some(Listed {
+                kind: item.kind,
+                source,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -264,6 +268,22 @@ mod tests {
         let code = encode(&shared).unwrap();
         assert!(code.starts_with(PREFIX));
         assert_eq!(decode(&format!("  {code}\n")).unwrap(), shared);
+    }
+
+    #[test]
+    fn a_mod_only_just_dropped_in_is_named_as_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(dir.path().join("data"), crate::event::silent()).unwrap();
+        let id = core
+            .register_instance("P", "1.21.4", Loader::default(), "1.21.4".into(), None)
+            .unwrap()
+            .id;
+        let mods = core.paths.game(&id).join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("mine.jar"), "a mod I made").unwrap();
+        let share = core.share_code(&id).unwrap();
+        assert_eq!(share.left_out.len(), 1);
+        assert!(share.left_out[0].contains("mine"), "{:?}", share.left_out);
     }
 
     #[test]

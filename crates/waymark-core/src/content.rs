@@ -184,6 +184,8 @@ pub struct ModUpdate {
     pub latest: String,
     /// Published too recently to install yet, under the release delay setting.
     pub held: bool,
+    /// This version stopped the game from starting here before.
+    pub failed: bool,
 }
 
 pub(crate) fn project_key(source: &Source) -> Option<String> {
@@ -299,6 +301,14 @@ impl Core {
             lock.save(&self.paths.instance(id))?;
         }
         Ok(lock.shelf(kind).to_vec())
+    }
+
+    /// What an instance has right now, including files dropped in or deleted by
+    /// hand since its lockfile was written. Only reads, so it's safe at any time.
+    pub(crate) fn lockfile_as_it_is(&self, id: &str) -> Result<Lockfile> {
+        let mut lock = self.lockfile(id)?;
+        lock.reconcile(&self.paths.game(id), &self.store)?;
+        Ok(lock)
     }
 
     /// A world's folder name, checked so a data pack can't land anywhere else.
@@ -784,6 +794,7 @@ impl Core {
         let lock = self.lockfile(id)?;
         let delay = time::Duration::hours(self.settings()?.release_delay_hours.into());
         let now = OffsetDateTime::now_utc();
+        let failed = self.failed_updates(id);
         let mut updates = Vec::new();
         for kind in SHELVES {
             let hashes: Vec<String> = lock
@@ -821,12 +832,18 @@ impl Core {
                     current: entry.version.clone(),
                     latest: version.version_number.clone(),
                     held: published_within(&version.date_published, delay, now),
+                    failed: failed.contains(&Source::Modrinth {
+                        project: version.project_id.clone(),
+                        version: version.id.clone(),
+                    }),
                 });
             }
         }
         // A CurseForge problem shouldn't hide what Modrinth found.
         if curseforge::available()
-            && let Ok(found) = self.curseforge_updates(&instance, &lock, delay, now).await
+            && let Ok(found) = self
+                .curseforge_updates(&instance, &lock, delay, now, &failed)
+                .await
         {
             updates.extend(found);
         }
@@ -839,6 +856,7 @@ impl Core {
         lock: &Lockfile,
         delay: time::Duration,
         now: OffsetDateTime,
+        failed: &[Source],
     ) -> Result<Vec<ModUpdate>> {
         let tracked: Vec<(ContentKind, &LockedMod, u64, u64)> = lock
             .everything()
@@ -882,6 +900,10 @@ impl Core {
                 current: entry.version.clone(),
                 latest: found.display_name.clone(),
                 held: published_within(&found.file_date, delay, now),
+                failed: failed.contains(&Source::CurseForge {
+                    project: *project,
+                    file: latest,
+                }),
             });
         }
         Ok(updates)
@@ -1185,6 +1207,11 @@ impl Core {
             })
             .await?;
 
+        // Anything the player changed by hand gets its own waymark, so undoing the
+        // update doesn't undo that too.
+        self.trail(&instance.id)
+            .mark("Before updating", WaymarkKind::Automatic)?;
+        lock = self.lockfile(&instance.id)?;
         let (count, added) = (changes.len(), extras.len());
         let placed = self
             .replace_files(instance, &mut lock, changes, &staged)
@@ -1225,7 +1252,7 @@ impl Core {
             let folder = game.join(content_folder(change.kind, entry));
             remove_if_there(&folder.join(entry.disk_name()))?;
             entry.file = change.file;
-            entry.hash = stored.hash.clone();
+            entry.hash.clone_from(&stored.hash);
             entry.size = stored.size;
             entry.version = Some(change.version);
             entry.remote_hash = change.remote_hash;
@@ -1235,6 +1262,7 @@ impl Core {
                 &folder.join(entry.disk_name()),
                 Placement::Link,
             )?;
+            lock.follow(&change.old_hash, &stored.hash);
         }
         Ok(())
     }

@@ -1,5 +1,5 @@
 import { api, iconUrl, inTauri, onCoreEvent, onFileDrop, onGameLog, onLaunchRequest, onUpdateReady, openFolder } from './api';
-import type { Account, ApiError, ContentKind, ContentSource, CoreEvent, CrashReport, FriendOverview, Join, LibraryEntry, LoaderKind, LockedMod, PackResult, ProjectTarget, Starter, Waymark } from './api';
+import type { Account, ApiError, ContentKind, ContentSource, CoreEvent, CrashReport, CrashSearch, FriendOverview, Join, LibraryEntry, LoaderKind, LockedMod, PackResult, ProjectTarget, Starter, Waymark } from './api';
 import { asSentence, explain, report } from './errors';
 import type { Explained } from './errors';
 
@@ -47,6 +47,8 @@ export interface Toast {
 }
 
 export interface ToastExtra {
+  /** Doesn't go by itself, for news that can arrive long after it was asked for. */
+  stays?: boolean;
   technical?: string;
   details?: string;
 }
@@ -68,7 +70,8 @@ export interface InstanceDialog {
 }
 
 export interface UnverifiedPack {
-  instance: string;
+  /** Missing for a pack file that hasn't been installed yet. */
+  instance?: string;
   name: string;
   files: string[];
   /** They came with an update, so the way out is undoing it rather than deleting the instance. */
@@ -77,6 +80,8 @@ export interface UnverifiedPack {
   then?: () => void;
   /** Whether `then` starts the game for the player to play. */
   plays?: boolean;
+  /** Set while nothing is installed yet, and told whether to go ahead. */
+  answer?: (install: boolean) => void;
 }
 
 export interface LogLine {
@@ -115,6 +120,8 @@ class AppState {
   tasks = $state<TaskState[]>([]);
   toasts = $state<Toast[]>([]);
   crash = $state<{ instance: string; report: CrashReport } | null>(null);
+  /** Searches for a crashing mod by instance: still going, or what came of it until it's dismissed. */
+  crashSearches = $state<Record<string, CrashSearch | 'running'>>({});
   /** Program files a pack carried itself, waiting for the player to look. */
   unverified = $state<UnverifiedPack | null>(null);
   /** `import` opens the New instance dialog on its Import tab. */
@@ -287,10 +294,59 @@ class AppState {
   }
 
   /** Opens a pack's new instance, and asks the player to look at anything it carried itself. */
-  async packInstalled(result: PackResult) {
+  async packInstalled(result: PackResult, seen: string[] = []) {
     await this.refresh();
     this.open(result.instance.id);
-    if (result.unverified?.length) this.unverified = { instance: result.instance.id, name: result.instance.name, files: result.unverified };
+    const files = (result.unverified ?? []).filter((file) => !seen.includes(file));
+    if (files.length) this.unverified = { instance: result.instance.id, name: result.instance.name, files };
+  }
+
+  /** Installs a pack from this computer, asking first if it carries programs no store knows. */
+  async installPackFile(path: string) {
+    try {
+      const { name, unverified } = await api.inspectPack(path);
+      if (unverified.length) {
+        const go = await new Promise<boolean>((answer) => (this.unverified = { name, files: unverified, answer }));
+        if (!go) return;
+      }
+      await this.packInstalled(await api.installPackFile(path), unverified);
+    } catch (error) {
+      this.fail(error, 'Could not install that pack');
+    }
+  }
+
+  /** Tests an instance out of sight until the mod that crashes it is found. */
+  async findCrash(id: string) {
+    this.open(id);
+    if (this.crashSearches[id] === 'running') return;
+    this.crashSearches[id] = 'running';
+    try {
+      const found = await api.findCrash(id);
+      if (found.result === 'cancelled') delete this.crashSearches[id];
+      else this.crashSearches[id] = found;
+      this.contentTick++;
+      await this.refresh();
+      if (found.result !== 'cancelled' && (this.view !== 'library' || this.selected !== id)) {
+        this.toast('info', `Finished testing ${this.entry(id)?.name ?? 'that instance'}`, undefined, { label: 'See what it found', run: () => this.open(id) }, { stays: true });
+      }
+    } catch (error) {
+      delete this.crashSearches[id];
+      this.fail(error, 'Could not look for the cause');
+    }
+  }
+
+  /** Puts one crashing mod back to the version it had before. Says whether it worked. */
+  async goBackAVersion(id: string, hash: string, needingIt: string[] = []): Promise<boolean> {
+    try {
+      const mark = await api.goBackAVersion(id, hash, needingIt);
+      if (mark) this.changed(id, mark);
+      this.contentTick++;
+      await this.refresh();
+      return true;
+    } catch (error) {
+      this.fail(error, 'Could not go back to that version');
+      return false;
+    }
   }
 
   async start() {
@@ -348,7 +404,7 @@ class AppState {
       if (instance && jars.length && !vanilla) await this.addFiles(instance, 'mod', jars);
       if (instance && zipKind && zips.length && this.view === 'library' && (!vanilla || zipKind === 'resourcepack')) await this.addFiles(instance, zipKind, zips);
       for (const pack of [...packs, ...(zipKind ? [] : zips)]) {
-        await this.packInstalled(await api.installPackFile(pack));
+        await this.installPackFile(pack);
       }
     } catch (error) {
       this.fail(error, 'Could not install that file');
@@ -514,7 +570,7 @@ class AppState {
     }
   }
 
-  /** Quietly starts the game after an update, and says so if the update had to be undone. */
+  /** Quietly starts the game after an update, and says what had to go back, if anything. */
   async checkUpdate(id: string) {
     const name = this.entry(id)?.name ?? 'That instance';
     try {
@@ -527,18 +583,33 @@ class AppState {
         this.toast('bad', `That update stopped ${name} from starting`, `Waymark Launcher put it back the way it was. ${check.reason}`);
         this.contentTick++;
         await this.refresh();
+      } else if (check.result === 'kept') {
+        const [first] = check.undone;
+        const one = check.undone.length === 1;
+        const title = !one ? `Put ${check.undone.length} updates back` : first.back ? `Put ${first.name} back to ${first.back}` : `Left out ${first.name}`;
+        const lines = [
+          one ? `The new version stopped ${name} from starting.` : `These stopped ${name} from starting: ${check.undone.map((mod) => mod.name).join(', ')}.`,
+          check.kept ? 'Your other updates stayed.' : '',
+          asSentence(check.reason),
+        ];
+        this.toast('info', title, lines.filter(Boolean).join('\n'), { label: 'Open Waymarks', run: () => this.showWaymarks(id) }, { stays: true });
+        this.contentTick++;
+        await this.refresh();
+      } else if (check.result === 'alreadyBroken') {
+        const lines = ["It doesn't start without the update either, so the update stayed.", asSentence(check.reason)];
+        this.toast('bad', `${name} doesn't start`, lines.join('\n'), { label: 'Find the cause', run: () => void this.findCrash(id) });
       }
     } catch (error) {
       this.fail(error, 'Could not check the update');
     }
   }
 
-  /** Errors stay until dismissed, so they can be read and copied. The rest go by themselves. */
+  /** Errors stay until dismissed, so they can be read and copied. Most of the rest go by themselves. */
   toast(tone: Toast['tone'], title: string, detail?: string, action?: ToastAction, extra: ToastExtra = {}) {
     if (tone === 'bad' && this.toasts.some((t) => t.tone === 'bad' && t.title === title && t.detail === detail)) return;
     const id = ++this.toastId;
     this.toasts = [...this.toasts, { id, tone, title, detail, action, ...extra }].slice(-MAX_TOASTS);
-    if (tone !== 'bad') setTimeout(() => this.dismiss(id), action ? UNDO_TOAST_MS : TOAST_MS);
+    if (tone !== 'bad' && !extra.stays) setTimeout(() => this.dismiss(id), action ? UNDO_TOAST_MS : TOAST_MS);
   }
 
   dismiss(id: number) {

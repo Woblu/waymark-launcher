@@ -38,7 +38,7 @@ export function instanceMenu(entry: LibraryEntry): MenuItem[] {
     { label: 'Copy', run: () => (app.instanceDialog = { kind: 'copy', id: entry.id }) },
     { label: 'Move to a folder', run: () => (app.instanceDialog = { kind: 'group', id: entry.id }) },
     { label: 'Export', run: () => (app.instanceDialog = { kind: 'export', id: entry.id }) },
-    { label: 'Share with a code', run: () => (app.instanceDialog = { kind: 'share', id: entry.id }) },
+    { label: 'Share', run: () => (app.instanceDialog = { kind: 'share', id: entry.id }) },
     { label: 'Change icon', run: () => chooseIcon(entry) },
   ];
   if (entry.icon === 'custom') items.push({ label: 'Remove icon', run: () => changeIcon(entry, null) });

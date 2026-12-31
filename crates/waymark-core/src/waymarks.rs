@@ -318,6 +318,24 @@ impl Trail {
         Ok(hashes)
     }
 
+    /// What was installed when a waymark was set.
+    pub(crate) fn lock_at(&self, id: &str) -> Result<Lockfile> {
+        Ok(self.snapshot(id)?.lock)
+    }
+
+    /// Whether two waymarks have the same Minecraft, loader and pack version, so what
+    /// differs between them is only files.
+    #[cfg(any(windows, test))]
+    pub(crate) fn same_ground(&self, one: &str, other: &str) -> Result<bool> {
+        let (one, other) = (self.snapshot(one)?, self.snapshot(other)?);
+        Ok(match (&one.platform, &other.platform) {
+            (Some(one), Some(other)) => {
+                one.runs(&other.minecraft, &other.loader) && one.pack == other.pack
+            }
+            _ => one.lock.minecraft == other.lock.minecraft && one.lock.loader == other.lock.loader,
+        })
+    }
+
     fn snapshot(&self, id: &str) -> Result<Snapshot> {
         let path = self.dir.join(format!("{id}.json"));
         if !path.is_file() {

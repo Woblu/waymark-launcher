@@ -20,7 +20,7 @@
   let confirming = $state(false);
   let installing = $state<string | null>(null);
   let joining = $state<string | null>(null);
-  /** An instance about to be sent that has files no store has, which a share can't carry. */
+  /** An instance about to be sent that has custom files, which a share can't carry. */
   let stranded = $state<{ friend: Friend; entry: LibraryEntry; files: string[] } | null>(null);
 
   const overview = $derived(app.friends);
@@ -107,6 +107,8 @@
 
   async function sendInstance(friend: Friend, entry: LibraryEntry, anyway = false) {
     if (!anyway) {
+      // A jar that was just dropped in may well be on Modrinth, so look before calling it custom.
+      await api.content(entry.id, 'mod').then(() => api.identifyContent(entry.id, 'mod')).catch(() => null);
       const files = await api.shareCode(entry.id).then((share) => share.leftOut, () => []);
       if (files.length) {
         stranded = { friend, entry, files };
@@ -120,9 +122,9 @@
     }, 'Could not send that');
   }
 
-  function exportInstead() {
+  function shareInstead() {
     if (!stranded) return;
-    app.instanceDialog = { kind: 'export', id: stranded.entry.id };
+    app.instanceDialog = { kind: 'share', id: stranded.entry.id };
     stranded = null;
   }
 
@@ -325,13 +327,16 @@
 
 {#if stranded}
   {@const { friend, entry, files } = stranded}
-  <Modal title="Send {entry.name}" width={440} onclose={() => (stranded = null)}>
-    <p>{files.length === 1 ? "1 file isn't on Modrinth or CurseForge, so it can't be sent:" : `${files.length} files aren't on Modrinth or CurseForge, so they can't be sent:`}</p>
-    <p class="muted files">{files.slice(0, 8).join(', ')}{files.length > 8 ? ', …' : ''}</p>
-    <p class="muted">Export it as a pack to include them.</p>
+  <Modal title="Custom mods won't be sent" width={480} onclose={() => (stranded = null)}>
+    <p>{files.length === 1 ? `1 file in ${entry.name} isn't on Modrinth or CurseForge, so ${friend.username} won't get it.` : `${files.length} files in ${entry.name} aren't on Modrinth or CurseForge, so ${friend.username} won't get them.`}</p>
+    <ul class="files selectable mono">
+      {#each files.slice(0, 8) as file, index (index)}<li>{file}</li>{/each}
+      {#if files.length > 8}<li class="faint">and {files.length - 8} more</li>{/if}
+    </ul>
+    <p class="muted">The game may not start without them. A pack file has them in it, and your settings, and you can send it any way you like.</p>
     <div class="buttons">
       <button class="btn" onclick={() => sendInstance(friend, entry, true)}>Send without them</button>
-      <button class="btn primary" onclick={exportInstead}>Export pack</button>
+      <button class="btn primary" onclick={shareInstead}>Make a pack file</button>
     </div>
   </Modal>
 {/if}
@@ -363,5 +368,6 @@
   .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
   .actions { display: flex; gap: 8px; margin-top: 12px; }
   .buttons { display: flex; justify-content: flex-end; gap: 8px; padding-top: 16px; }
-  .files { margin: 6px 0 10px; overflow-wrap: anywhere; }
+  .files { margin: 10px 0 12px; padding: 10px 12px; max-height: 200px; overflow: auto; background: var(--control); font-size: var(--text-s); list-style: none; }
+  .files li { overflow-wrap: anywhere; }
 </style>

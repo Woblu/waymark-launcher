@@ -61,7 +61,7 @@ The launcher writes its own log to `logs/launcher.log` in the data folder (two f
 
 ## End-to-end test
 
-`apps/desktop/e2e/run.mjs` drives the real app like a player: it creates an instance, adds mods, rolls back, launches the game, runs a crash search, imports, installs a pack and deletes, then checks each result on disk. It fails on any console error or security policy violation. It opens a Minecraft window during the launch step, which needs a signed-in account. Set `E2E_NO_GAME=1` to leave out the parts that start the game.
+`apps/desktop/e2e/run.mjs` drives the real app like a player: it creates an instance, adds mods, rolls back, launches the game, shares a pack, turns off a crashing mod, imports, installs a pack and deletes, then checks each result on disk. It fails on any console error or security policy violation. It opens a Minecraft window during the launch step, which needs a signed-in account. Set `E2E_NO_GAME=1` to leave out the parts that start the game.
 
 ```powershell
 cd apps/desktop

@@ -7,17 +7,29 @@ Every release of Waymark Launcher, newest first. Versions with a hyphen, like 0.
 ### Added
 - World backups. The Worlds tab lists every backup of an instance's worlds, including ones the game made, and puts one back with Restore. The world it replaces goes to Recently deleted.
 - Worlds are backed up by themselves the first time you play after an instance's mods change, since opening a world without a mod can lose what that mod added. The three latest worlds are backed up, the last three automatic backups of each are kept, and Settings can turn it off under Updates.
+- After a crash, the crash window names the mods it points at, using the crash report and what's inside each mod. Each one can be turned off or put back to the version you had before, right there.
+- When it isn't clear which mod crashes the game on the way in, Waymark Launcher can find it by itself. It starts the game out of sight in a copy without your worlds, tries different mods, and turns off the one that breaks it. Only on Windows for now.
+- Share an instance as a pack file, with your settings and any mods that aren't on Modrinth or CurseForge. Export and Share can also put every mod inside the file, so nothing has to come from a store.
+- Sending an instance to a friend warns you when it has custom mods, names them, and says your friend won't get them. A pack file can carry them.
+- A pack file that brings mods Modrinth doesn't know shows a warning with their names before anything is installed.
 - Updating a mod also installs any new mods it needs.
 - A pack update that brings program files of its own asks you to look at them before anything runs, as installing a pack already did. So does joining a server that has a pack.
 
 ### Changed
 - One thing at a time happens to an instance. Mods can't be switched, updated or removed while the game is running or starting, or during another change.
+- When an update stops the game from starting, only the mods that broke it go back. The other updates stay, and the broken versions aren't offered again until a newer one is out.
+- If the game didn't start before the update either, the update stays and you're told so.
+- The Find a crash button is gone from the Mods tab, now that the crash window does the work.
+- Installing a pack or a share code reuses files your other instances already have, tries a pack's other download links when one fails, and recognises mods from Modrinth that came inside the pack, so they can be updated.
+- A share code installs everything in one go and as one waymark.
 - An update is only undone after a check when the game's own log shows why it failed. A graphics driver problem or a missing reason no longer undoes it.
 - Going back to a waymark also puts back the Minecraft and loader version the instance had then.
 - Quitting from the tray saves and closes a server you're hosting first.
 - Updating a hosted server after its Minecraft or loader version changed rebuilds it, and keeps its worlds, its configs and the mods you added.
 
 ### Fixed
+- A mod dropped into the mods folder was missed by Send instance, Share and Export until you opened the instance's Mods tab.
+- Buttons and details at the top of an instance's page stayed in English in every language.
 - Updating a pack could delete a mod the pack still had, when the pack moved it between its own files and a store.
 - An update that failed halfway could leave an instance with some mods changed. Everything is downloaded first now, and a failed pack update is put back.
 - An interrupted Forge or NeoForge install stayed broken. It's done again the next time.

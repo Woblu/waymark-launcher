@@ -2,8 +2,9 @@
 //! arrive without store metadata, like hand-placed or imported ones, still show
 //! up properly instead of as a filename.
 
+use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -93,7 +94,7 @@ struct ForgeMod {
     display_url: Option<String>,
 }
 
-fn entry(archive: &mut zip::ZipArchive<File>, name: &str) -> Option<String> {
+fn entry<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, name: &str) -> Option<String> {
     let mut file = archive.by_name(name).ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
@@ -265,6 +266,121 @@ pub fn read(path: &Path) -> Option<ModInfo> {
         .find_map(|name| entry(&mut archive, name).and_then(|t| parse_forge(&t)))
 }
 
+/// What a jar holds, for telling which mod a crash came from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Contents {
+    /// The mods it is, by id, with the other names it answers to.
+    pub ids: BTreeSet<String>,
+    /// The mods packed inside it, which other mods can carry a copy of too.
+    pub bundled: BTreeSet<String>,
+    /// The mods it can't start without.
+    pub needs: BTreeSet<String>,
+    /// The packages its own code is in, like `net.example.thing`.
+    pub packages: BTreeSet<String>,
+}
+
+/// Where loaders look for the mods a jar brings along.
+const BUNDLED: [&str; 2] = ["META-INF/jars/", "META-INF/jarjar/"];
+const MAX_BUNDLED_BYTES: u64 = 32 << 20;
+
+pub(crate) fn contents(path: &Path) -> Contents {
+    let Some(mut archive) = File::open(path)
+        .ok()
+        .and_then(|file| zip::ZipArchive::new(file).ok())
+    else {
+        return Contents::default();
+    };
+    let mut out = declared(&mut archive);
+    let names: Vec<String> = archive
+        .file_names()
+        .filter_map(|name| Some(name.ok()?.into_owned()))
+        .collect();
+    for name in names {
+        if let Some(class) = name.strip_suffix(".class") {
+            if !name.starts_with("META-INF/")
+                && let Some((package, _)) = class.rsplit_once('/')
+            {
+                out.packages.insert(package.replace('/', "."));
+            }
+        } else if name.ends_with(".jar") && BUNDLED.iter().any(|folder| name.starts_with(folder)) {
+            let Ok(file) = archive.by_name(&name) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            if file.take(MAX_BUNDLED_BYTES).read_to_end(&mut bytes).is_ok()
+                && let Ok(mut inner) = zip::ZipArchive::new(Cursor::new(bytes))
+            {
+                out.bundled.extend(declared(&mut inner).ids);
+            }
+        }
+    }
+    out
+}
+
+/// The ids and needs a jar's own metadata names, whichever loader it's for.
+fn declared<R: Read + Seek>(archive: &mut zip::ZipArchive<R>) -> Contents {
+    let mut out = Contents::default();
+    let json = |text: String| serde_json::from_str::<Value>(&relax_strings(&text)).ok();
+    if let Some(info) = entry(archive, "fabric.mod.json").and_then(json) {
+        out.ids.extend(text_of(info.get("id")));
+        out.ids.extend(names_in(info.get("provides")));
+        if let Some(Value::Object(needs)) = info.get("depends") {
+            out.needs
+                .extend(needs.keys().map(|id| id.to_ascii_lowercase()));
+        }
+    }
+    if let Some(info) = entry(archive, "quilt.mod.json").and_then(json)
+        && let Some(loader) = info.get("quilt_loader")
+    {
+        out.ids.extend(text_of(loader.get("id")));
+        out.ids.extend(names_in(loader.get("provides")));
+        out.needs.extend(names_in(loader.get("depends")));
+    }
+    for name in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+        let Some(info) = entry(archive, name).and_then(|t| toml::from_str::<toml::Table>(&t).ok())
+        else {
+            continue;
+        };
+        let id = |table: &toml::Value| Some(table.get("modId")?.as_str()?.to_ascii_lowercase());
+        let list = |value: Option<&toml::Value>| {
+            value
+                .and_then(toml::Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        out.ids.extend(list(info.get("mods")).iter().filter_map(id));
+        let needed = info
+            .get("dependencies")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flat_map(|table| table.values())
+            .flat_map(|needs| list(Some(needs)))
+            .filter(|need| {
+                need.get("mandatory").and_then(toml::Value::as_bool) == Some(true)
+                    || need.get("type").and_then(toml::Value::as_str) == Some("required")
+            });
+        out.needs.extend(needed.filter_map(|need| id(&need)));
+    }
+    if let Some(info) = entry(archive, "mcmod.info").and_then(json) {
+        let mods = info.get("modList").unwrap_or(&info).as_array().cloned();
+        out.ids
+            .extend(mods.iter().flatten().flat_map(|m| text_of(m.get("modid"))));
+    }
+    out
+}
+
+fn text_of(value: Option<&Value>) -> Option<String> {
+    Some(value?.as_str()?.to_ascii_lowercase())
+}
+
+/// Ids in a list, which can be plain or objects with an `id`.
+fn names_in(value: Option<&Value>) -> Vec<String> {
+    let list = value.and_then(Value::as_array).cloned().unwrap_or_default();
+    list.iter()
+        .filter_map(|item| text_of(Some(item)).or_else(|| text_of(item.get("id"))))
+        .collect()
+}
+
 /// Pulls an icon out of a jar. Only PNGs of a sensible size are accepted,
 /// because the bytes end up displayed in the app.
 pub fn read_icon(jar: &Path, inside: &str) -> Option<Vec<u8>> {
@@ -293,6 +409,58 @@ mod tests {
         }
         zip.finish().unwrap();
         path
+    }
+
+    fn set(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_jar_says_what_it_is_what_it_needs_and_what_it_carries() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = jar(
+            dir.path(),
+            &[("fabric.mod.json", br#"{"id":"cloth-config"}"#)],
+        );
+        let inner = std::fs::read(inner).unwrap();
+        let path = jar(
+            dir.path(),
+            &[
+                (
+                    "fabric.mod.json",
+                    br#"{"id":"Iris","provides":["oculus"],"depends":{"sodium":">=0.6","minecraft":"*"}}"#,
+                ),
+                ("net/irisshaders/iris/Iris.class", b""),
+                ("META-INF/versions/9/module-info.class", b""),
+                ("META-INF/jars/cloth-config.jar", &inner),
+            ],
+        );
+        assert_eq!(
+            contents(&path),
+            Contents {
+                ids: set(&["iris", "oculus"]),
+                bundled: set(&["cloth-config"]),
+                needs: set(&["minecraft", "sodium"]),
+                packages: set(&["net.irisshaders.iris"]),
+            }
+        );
+    }
+
+    #[test]
+    fn a_forge_jar_can_hold_several_mods_and_only_needs_what_is_required() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = b"[[mods]]\nmodId=\"create\"\n[[mods]]\nmodId=\"ponder\"\n[[dependencies.create]]\nmodId=\"flywheel\"\ntype=\"required\"\n[[dependencies.create]]\nmodId=\"jei\"\ntype=\"optional\"\n[[dependencies.ponder]]\nmodId=\"forge\"\nmandatory=true\n";
+        let found = contents(&jar(dir.path(), &[("META-INF/mods.toml", body)]));
+        assert_eq!(found.ids, set(&["create", "ponder"]));
+        assert_eq!(found.needs, set(&["flywheel", "forge"]));
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_jar_holds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.jar");
+        std::fs::write(&path, b"not a zip").unwrap();
+        assert_eq!(contents(&path), Contents::default());
     }
 
     #[test]

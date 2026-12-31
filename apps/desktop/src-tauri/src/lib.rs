@@ -16,23 +16,24 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::mpsc;
 use waymark_core::auth::{Account, DeviceLogin, Session};
 use waymark_core::backups::{RestoredBackup, WorldBackup};
-use waymark_core::bisect::Verdict;
 use waymark_core::content::{
     ContentKind, ContentPage, ContentSource, ModUpdate, SearchCategory, SearchQuery, UpdatePick,
 };
-use waymark_core::crash::CrashReport;
+use waymark_core::crash::{CrashMod, CrashReport};
 use waymark_core::diagnostics;
 use waymark_core::event::Event;
 use waymark_core::export::ServerExport;
 use waymark_core::external::ExternalInstance;
+use waymark_core::find_crash::CrashSearch;
 use waymark_core::hosting::HostStatus;
 use waymark_core::instance::{Instance, NewInstance};
 use waymark_core::launch::LaunchCommand;
-use waymark_core::library::{BisectView, InstancePatch, LibraryEntry};
+use waymark_core::library::{InstancePatch, LibraryEntry};
 use waymark_core::loaders::LoaderVersion;
 use waymark_core::lock::{LoaderKind, LockedMod};
 use waymark_core::logs::LogFile;
 use waymark_core::pack_export::{ListFormat, PackExport, PackFormat};
+use waymark_core::packs::recognise::PackPreview;
 use waymark_core::packs::{ManualFile, PackResult, PackUpdate, PackUpdateReport};
 use waymark_core::paths::Paths;
 use waymark_core::presets::{PresetRequest, PresetResult};
@@ -661,6 +662,12 @@ async fn install_pack(
     launcher.core.install_pack(source, &project, None).await
 }
 
+/// Reads a pack file without installing it, so the player can be warned first.
+#[tauri::command]
+async fn inspect_pack(launcher: State<'_, Launcher>, path: PathBuf) -> Reply<PackPreview> {
+    launcher.core.inspect_pack(&path).await
+}
+
 #[tauri::command]
 async fn install_pack_file(launcher: State<'_, Launcher>, path: PathBuf) -> Reply<PackResult> {
     launcher.core.install_pack_file(&path).await
@@ -768,28 +775,41 @@ async fn import_external(
     launcher.core.import_external(instance).await
 }
 
+/// Starts the game out of sight until the mod that crashes it is found.
 #[tauri::command]
-async fn start_bisect(launcher: State<'_, Launcher>, id: String) -> Reply<BisectView> {
-    off_thread(&launcher, move |core| core.start_bisect(&id)).await
+async fn find_crash(launcher: State<'_, Launcher>, id: String) -> Reply<CrashSearch> {
+    launcher.core.find_crash(&id).await
+}
+
+/// Ends a crash search or the check after an update.
+#[tauri::command]
+async fn cancel_check(launcher: State<'_, Launcher>, id: String) -> Reply<()> {
+    launcher.core.cancel_check(&id).await;
+    Ok(())
 }
 
 #[tauri::command]
-async fn report_bisect(
+async fn turn_off_crashing(
     launcher: State<'_, Launcher>,
     id: String,
-    verdict: Verdict,
-) -> Reply<BisectView> {
-    off_thread(&launcher, move |core| core.report_bisect(&id, verdict)).await
+    hash: String,
+) -> Reply<Vec<CrashMod>> {
+    let _editing = launcher.editing(&id).await;
+    off_thread(&launcher, move |core| core.turn_off_crashing(&id, &hash)).await
 }
 
 #[tauri::command]
-async fn cancel_bisect(launcher: State<'_, Launcher>, id: String) -> Reply<()> {
-    off_thread(&launcher, move |core| core.cancel_bisect(&id)).await
-}
-
-#[tauri::command]
-async fn bisect_status(launcher: State<'_, Launcher>, id: String) -> Reply<Option<BisectView>> {
-    off_thread(&launcher, move |core| core.bisect_status(&id)).await
+async fn go_back_a_version(
+    launcher: State<'_, Launcher>,
+    id: String,
+    hash: String,
+    needing_it: Vec<String>,
+) -> Reply<Option<WaymarkSummary>> {
+    let _editing = launcher.editing(&id).await;
+    off_thread(&launcher, move |core| {
+        core.go_back_a_version(&id, &hash, &needing_it)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -949,10 +969,11 @@ async fn export_pack(
     format: PackFormat,
     name: String,
     version: String,
+    whole: bool,
 ) -> Reply<PackExport> {
     launcher
         .core
-        .export_pack(&id, &target, format, &name, &version)
+        .export_pack(&id, &target, format, &name, &version, whole)
         .await
 }
 
@@ -1540,6 +1561,7 @@ pub fn run() {
             installed_mod_page,
             install_content,
             install_pack,
+            inspect_pack,
             install_pack_file,
             check_updates,
             updates::update_status,
@@ -1555,10 +1577,10 @@ pub fn run() {
             stop_game,
             external_instances,
             import_external,
-            start_bisect,
-            report_bisect,
-            cancel_bisect,
-            bisect_status,
+            find_crash,
+            cancel_check,
+            turn_off_crashing,
+            go_back_a_version,
             settings,
             save_settings,
             worlds,

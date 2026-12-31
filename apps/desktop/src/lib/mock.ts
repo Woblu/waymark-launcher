@@ -19,7 +19,6 @@ function instance(id: string, name: string, minecraft: string, kind: LibraryEntr
     waymarks: Math.max(2, Math.round(mods / 9)),
     lastWaymark: hoursAgo(last + 0.4),
     running: false,
-    bisecting: false,
   };
 }
 
@@ -194,17 +193,32 @@ const SAMPLE_VERSIONS = ['release', 'beta', 'alpha'].map((channel, index) => ({
 }));
 
 /** Lets a screenshot open any screen directly, like  or . */
+const SAMPLE_CRASH_MODS = [
+  { hash: 'hash-1', name: 'Iris Shaders', icon: null, version: '1.8.8', previous: '1.8.6' },
+  { hash: 'hash-0', name: 'Sodium', icon: null, version: '0.6.13', previous: null },
+];
+
 export function applyPreview(app: typeof App) {
   const hash = location.hash.slice(1);
-  if (['mods', 'bisect', 'trail', 'worlds', 'instance-settings', 'logs'].includes(hash)) app.selected = 'emberfall';
+  if (['mods', 'crash-search', 'crash-found', 'update-kept', 'share', 'export', 'updates', 'trail', 'worlds', 'instance-settings', 'logs'].includes(hash)) app.selected = 'emberfall';
   if (hash === 'discover' || hash === 'servers' || hash === 'settings' || hash === 'skins' || hash === 'screenshots') app.go(hash);
   // `#settings-updates` opens one part of Settings.
   if (hash.startsWith('settings-')) {
     app.settingsSection = hash.slice('settings-'.length);
     app.go('settings');
   }
+  if (hash === 'friends') {
+    app.friendsAvailable = true;
+    app.friendAccount = 'Wayfarer';
+    app.go('friends');
+  }
   if (hash === 'server') app.go('servers');
-  if (hash === 'mods' || hash === 'bisect') app.tab = 'mods';
+  if (hash === 'mods') app.tab = 'mods';
+  if (hash === 'share' || hash === 'export') app.instanceDialog = { kind: hash, id: 'emberfall' };
+  if (hash === 'crash-search') app.crashSearches.emberfall = 'running';
+  if (hash === 'crash-found') void app.findCrash('emberfall');
+  if (hash === 'update-kept') void app.checkUpdate('emberfall');
+  if (hash === 'pack-warning') void app.installPackFile('C:/Downloads/Ashen Peaks.mrpack');
   if (hash === 'trail') app.tab = 'trail';
   if (hash === 'worlds') app.tab = 'worlds';
   if (hash === 'instance-settings') app.tab = 'settings';
@@ -223,14 +237,27 @@ export function applyPreview(app: typeof App) {
   if (hash === 'task') {
     app.tasks.push({ id: 't', title: 'Launching Emberfall', done: 318, total: 506, detail: 'Downloading Minecraft' });
   }
+  if (hash === 'crash-unclear') {
+    app.crash = {
+      instance: 'emberfall',
+      report: {
+        reportFile: 'crash-2026-11-04_18.22.10-client.txt',
+        findings: [{ title: "The cause isn't clear from the logs", detail: 'Nothing the game wrote down points at one mod.', suspects: [], fix: { kind: 'lookAtMods' } }],
+        mods: [],
+        canSearch: true,
+      },
+    };
+  }
   if (hash === 'crash') {
     app.crash = {
       instance: 'emberfall',
       report: {
         reportFile: null,
         findings: [
-          { title: 'sodium is missing', detail: 'Another mod needs sodium, but it isn’t installed.', suspects: ['sodium'], fix: { kind: 'installMod', id: 'sodium' } },
+          { title: 'iris failed to load', detail: "It changes game code that another mod or this game version doesn't match, which usually means it needs an update.", suspects: ['iris'], fix: { kind: 'lookAtMods' } },
         ],
+        mods: SAMPLE_CRASH_MODS,
+        canSearch: true,
       },
     };
   }
@@ -282,6 +309,16 @@ let mockSettings = {
 
 export function mockCall(command: string, args?: Record<string, unknown>): unknown {
   switch (command) {
+    case 'friend_overview':
+      return {
+        username: 'Wayfarer', showStatus: true, incoming: [], outgoing: [], blocked: [], shares: [],
+        friends: [
+          { id: 'f1', username: 'Maple', online: true, lastSeen: null, playing: 'Hollow Earth', hosting: null },
+          { id: 'f2', username: 'Fennec', online: false, lastSeen: new Date(Date.now() - 7200000).toISOString(), playing: null, hosting: null },
+        ],
+      };
+    case 'share_code':
+      return { code: 'waymark1.7VbbbttGEP2VBZ-SgKQpybJsAX1I', leftOut: ['Emberfall Tweaks', 'my-recipes-1.2'] };
     case 'library':
       return location.hash === '#empty' ? [] : LIBRARY.map((entry, index) => ({ ...entry, running: location.hash === '#running' && index === 1 }));
     case 'accounts':
@@ -299,9 +336,10 @@ export function mockCall(command: string, args?: Record<string, unknown>): unkno
       return { added: ['mods/new-mod.jar'], removed: [], changed: ['config/a.toml', 'options.txt'] };
     case 'check_updates':
       return [
-        { kind: 'mod', source: 'modrinth', project: 'iris', hash: 'hash-1', name: 'Iris Shaders', current: '1.8.6', latest: '1.8.8', held: false },
-        { kind: 'mod', source: 'modrinth', project: 'lithium', hash: 'hash-2', name: 'Lithium', current: '0.14', latest: '0.15', held: false },
-        { kind: 'mod', source: 'modrinth', project: 'terralith', hash: 'hash-5', name: 'Terralith', current: '2.5', latest: '2.6', held: true },
+        { kind: 'mod', source: 'modrinth', project: 'iris', hash: 'hash-1', name: 'Iris Shaders', current: '1.8.6', latest: '1.8.8', held: false, failed: false },
+        { kind: 'mod', source: 'modrinth', project: 'lithium', hash: 'hash-2', name: 'Lithium', current: '0.14', latest: '0.15', held: false, failed: false },
+        { kind: 'mod', source: 'modrinth', project: 'terralith', hash: 'hash-5', name: 'Terralith', current: '2.5', latest: '2.6', held: true, failed: false },
+        { kind: 'mod', source: 'modrinth', project: 'jade', hash: 'hash-8', name: 'Jade', current: '17.2', latest: '17.3', held: false, failed: true },
       ];
     case 'search_content':
       return { hits: sampleHits((args?.query as { kind: ContentHit['kind'] }).kind), total: 12 };
@@ -362,8 +400,16 @@ export function mockCall(command: string, args?: Record<string, unknown>): unkno
       return [{ id: 'sunset', name: 'Sunset' }];
     case 'data_packs':
       return [];
-    case 'bisect_status':
-      return location.hash === '#bisect' ? { status: 'testing', round: 3, estimate: 11, enabled: 107, total: 214 } : null;
+    case 'find_crash':
+      return { result: 'found', mods: SAMPLE_CRASH_MODS.slice(0, 1), needingThem: [{ hash: 'hash-5', name: 'Distant Horizons', icon: null, version: '2.3', previous: null }], switchedOff: true };
+    case 'turn_off_crashing':
+      return [];
+    case 'go_back_a_version':
+      return { ...waymark('w7', 0, 'Put Iris Shaders back to 1.8.6', 'update', ['mods/iris-1.8.6.jar'], ['mods/iris-1.8.8.jar'], []) };
+    case 'check_start':
+      return { result: 'kept', reason: 'iris failed to load', undone: [{ name: 'Iris Shaders', version: '1.8.8', back: '1.8.6' }], kept: 11 };
+    case 'inspect_pack':
+      return { name: 'Ashen Peaks', minecraft: '1.21.4', loader: { kind: 'fabric' }, linked: 61, unverified: ['mods/ashen-core-1.2.jar', 'mods/ashen-music.jar'] };
     case 'external_instances':
       return [
         { launcher: 'prism', name: 'Old Survival', gameDir: 'x', minecraft: '1.20.1', loader: { kind: 'fabric' } },

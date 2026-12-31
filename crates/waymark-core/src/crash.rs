@@ -7,6 +7,12 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
+use crate::Core;
+use crate::blame::{Jars, with_dependents};
+use crate::error::{Error, Result};
+use crate::lock::{LockedMod, Lockfile};
+use crate::waymarks::WaymarkKind;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(
     tag = "kind",
@@ -14,12 +20,19 @@ use serde::Serialize;
     rename_all_fields = "camelCase"
 )]
 pub enum Fix {
-    UseJava { major: u32 },
+    UseJava {
+        major: u32,
+    },
     RaiseMemory,
     UpdateDrivers,
-    InstallMod { id: String },
-    RemoveDuplicate { id: String },
-    RunBisect,
+    InstallMod {
+        id: String,
+    },
+    RemoveDuplicate {
+        id: String,
+    },
+    /// Nothing one button can do. What helps is in the report's mods.
+    LookAtMods,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -31,36 +44,153 @@ pub struct Finding {
     pub fix: Fix,
 }
 
+/// A mod the crash points at, with what can be done about it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashMod {
+    pub hash: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub version: Option<String>,
+    /// The version it was on before, if that's still around to go back to.
+    pub previous: Option<String>,
+}
+
+impl CrashMod {
+    pub(crate) fn new(entry: &LockedMod, previous: Option<String>) -> Self {
+        CrashMod {
+            hash: entry.hash.clone(),
+            name: entry.name.clone(),
+            icon: entry.icon.clone(),
+            version: entry.version.clone(),
+            previous,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CrashReport {
     pub findings: Vec<Finding>,
+    /// The likeliest first.
+    pub mods: Vec<CrashMod>,
+    /// Whether starting the game again with different mods could find the cause, which
+    /// only works for a crash that happens on the way in.
+    pub can_search: bool,
     pub report_file: Option<String>,
 }
 
-/// Looks at the newest crash report and the latest log for this game directory.
-pub fn inspect(game_dir: &Path, since: SystemTime) -> CrashReport {
-    let (text, report) = left_behind(game_dir, since);
-    CrashReport {
-        findings: analyze(&text),
-        report_file: report.map(|p| p.to_string_lossy().into_owned()),
+/// More than a few is a list of everything that was loaded, not of suspects.
+const MOST_MODS: usize = 4;
+
+/// Lines a game only reaches once its mods have loaded.
+const LOADED: [&str; 3] = [
+    "Sound engine started",
+    "OpenAL initialized",
+    "Forge Mod Loader has successfully loaded",
+];
+
+pub(crate) fn got_through_loading(text: &str) -> bool {
+    LOADED.iter().any(|line| text.contains(line))
+}
+
+impl Core {
+    /// Looks at the newest crash report and the latest log, and matches them with what's
+    /// installed.
+    pub(crate) fn explain_crash(&self, id: &str, since: SystemTime) -> CrashReport {
+        let (text, report) = left_behind(&self.paths.game(id), since);
+        let mut findings = recognize(&text);
+        let driver = is_driver(&findings);
+        let lock = self.lockfile(id).ok();
+        let mods = match &lock {
+            Some(lock) if !driver => self.crash_mods(id, lock, &text),
+            _ => Vec::new(),
+        };
+        if findings.is_empty() && mods.is_empty() {
+            findings.push(unclear());
+        }
+        let any_on = lock.is_some_and(|lock| lock.mods.iter().any(|entry| entry.enabled));
+        CrashReport {
+            findings,
+            mods,
+            can_search: cfg!(windows) && any_on && !driver && !got_through_loading(&text),
+            report_file: report.map(|p| p.to_string_lossy().into_owned()),
+        }
+    }
+
+    fn crash_mods(&self, id: &str, lock: &Lockfile, text: &str) -> Vec<CrashMod> {
+        Jars::read(lock, &self.store)
+            .blame(text)
+            .iter()
+            .take(MOST_MODS)
+            .filter_map(|hash| self.crash_mod(id, lock, hash))
+            .collect()
+    }
+
+    /// Switches off a mod a crash points at, and the mods that can't start without it.
+    /// Gives those others, so they can come back on with it.
+    pub fn turn_off_crashing(&self, id: &str, hash: &str) -> Result<Vec<CrashMod>> {
+        let lock = self.lockfile(id)?;
+        let entry = lock
+            .find(hash)
+            .ok_or_else(|| Error::NotFound("that mod".into()))?;
+        let needs = Jars::read(&lock, &self.store).every_need(&lock);
+        let off = with_dependents(&needs, &[hash.to_string()]);
+        let others = lock
+            .mods
+            .iter()
+            .filter(|other| other.enabled && other.hash != hash && off.contains(&other.hash))
+            .map(|other| CrashMod::new(other, None))
+            .collect();
+        self.switch_mods(id, |entry| entry.enabled && !off.contains(&entry.hash))?;
+        self.trail(id).mark(
+            &format!("Turned off {}, which crashed", entry.name),
+            WaymarkKind::Update,
+        )?;
+        Ok(others)
+    }
+
+    pub(crate) fn crash_mod(&self, id: &str, lock: &Lockfile, hash: &str) -> Option<CrashMod> {
+        let entry = lock.find(hash)?;
+        // Not finding an earlier version only means one button less.
+        let previous = self.version_before(id, hash).ok().flatten();
+        let previous = previous.map(|old| old.version.unwrap_or(old.file));
+        Some(CrashMod::new(entry, previous))
     }
 }
 
-/// What the logs say broke the game, or nothing if they don't say, or if it was
-/// the graphics driver, which no change to an instance's files brings on.
-#[cfg(any(windows, test))]
-pub(crate) fn reason(game_dir: &Path, since: SystemTime) -> Option<String> {
+/// Everything a hidden start wrote, with `output` standing in for a log it never got to.
+#[cfg(windows)]
+pub(crate) fn written(game_dir: &Path, since: SystemTime, output: &str) -> String {
     let (text, _) = left_behind(game_dir, since);
-    let findings = recognize(&text);
-    if blames_driver(&findings) {
-        return None;
+    if text.trim().is_empty() {
+        return output.to_string();
     }
-    findings.into_iter().next().map(|finding| finding.title)
+    text
 }
 
+/// What broke the game, in a few words, or nothing if the text doesn't say.
 #[cfg(any(windows, test))]
-pub(crate) fn blames_driver(findings: &[Finding]) -> bool {
+pub(crate) fn headline(text: &str) -> Option<String> {
+    if let Some(finding) = recognize(text).into_iter().next() {
+        return Some(finding.title);
+    }
+    let (_, report) = text.split_once("---- Minecraft Crash Report ----")?;
+    let line = report
+        .lines()
+        .skip_while(|line| !line.starts_with("Description:"))
+        .skip(1)
+        .find(|line| !line.trim().is_empty())?;
+    Some(line.trim().to_string())
+}
+
+/// Whether it was the graphics driver, which no change to an instance's files brings on.
+#[cfg(windows)]
+pub(crate) fn blames_driver(text: &str) -> bool {
+    is_driver(&recognize(text))
+}
+
+fn is_driver(findings: &[Finding]) -> bool {
     findings
         .iter()
         .any(|finding| finding.fix == Fix::UpdateDrivers)
@@ -113,14 +243,18 @@ fn recognize(text: &str) -> Vec<Finding> {
 pub fn analyze(text: &str) -> Vec<Finding> {
     let mut findings = recognize(text);
     if findings.is_empty() {
-        findings.push(Finding {
-            title: "The cause isn't clear from the logs".into(),
-            detail: "Bisect can test your mods in groups and find the one responsible.".into(),
-            suspects: Vec::new(),
-            fix: Fix::RunBisect,
-        });
+        findings.push(unclear());
     }
     findings
+}
+
+fn unclear() -> Finding {
+    Finding {
+        title: "The cause isn't clear from the logs".into(),
+        detail: "Nothing the game wrote down points at one mod.".into(),
+        suspects: Vec::new(),
+        fix: Fix::LookAtMods,
+    }
 }
 
 fn wrong_java(text: &str, out: &mut Vec<Finding>) {
@@ -246,7 +380,7 @@ fn mixin_failure(text: &str, out: &mut Vec<Finding>) {
         title: format!("{who} failed to load"),
         detail: "It changes game code that another mod or this game version doesn't match, which usually means it needs an update.".into(),
         suspects,
-        fix: Fix::RunBisect,
+        fix: Fix::LookAtMods,
     });
 }
 
@@ -303,9 +437,9 @@ fn suspected_mods(text: &str, out: &mut Vec<Finding>) {
     }
     out.push(Finding {
         title: format!("{} looks responsible", suspects.join(", ")),
-        detail: "The crash report points at this code. Bisect can confirm it.".into(),
+        detail: "The crash report points at this code.".into(),
         suspects,
-        fix: Fix::RunBisect,
+        fix: Fix::LookAtMods,
     });
 }
 
@@ -314,23 +448,114 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_reason_is_only_given_when_this_session_s_logs_hold_one() {
+    fn only_this_session_s_logs_are_read() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("logs/latest.log");
         fs::create_dir_all(log.parent().unwrap()).unwrap();
-        let began = SystemTime::now() - std::time::Duration::from_secs(60);
-
-        fs::write(&log, "[main/INFO]: Stopping!").unwrap();
-        assert_eq!(reason(dir.path(), began), None, "nothing went wrong in it");
-        fs::write(&log, "Pixel format not accelerated").unwrap();
-        assert_eq!(reason(dir.path(), began), None, "a driver isn't the update");
         fs::write(&log, b"\xff\xfe java.lang.OutOfMemoryError").unwrap();
+        let minute = std::time::Duration::from_secs(60);
+        let (text, _) = left_behind(dir.path(), SystemTime::now() - minute);
+        assert_eq!(headline(&text).unwrap(), "Minecraft ran out of memory");
+        let (text, _) = left_behind(dir.path(), SystemTime::now() + minute);
+        assert_eq!(text, "", "that log is an old one");
+    }
+
+    #[test]
+    fn a_headline_is_what_the_report_says_went_wrong() {
+        let report = "---- Minecraft Crash Report ----\n// Oops.\n\nTime: now\nDescription: Initializing game\n\njava.lang.IllegalStateException: no such block\n\tat a.B.c(B.java:1)\n";
         assert_eq!(
-            reason(dir.path(), began).as_deref(),
-            Some("Minecraft ran out of memory")
+            headline(report).unwrap(),
+            "java.lang.IllegalStateException: no such block"
         );
-        let later = SystemTime::now() + std::time::Duration::from_secs(60);
-        assert_eq!(reason(dir.path(), later), None, "that log is an old one");
+        assert_eq!(headline("[main/INFO]: Stopping!"), None);
+    }
+
+    /// An instance with one mod, which updated from 1.0 to 2.0, and a log saying `log`.
+    fn crashed(log: &str) -> (tempfile::TempDir, CrashReport) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(dir.path(), crate::event::silent()).unwrap();
+        let mods = core.paths.game("pack").join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        let mut lock = Lockfile::new("1.21.4", crate::lock::Loader::default());
+        lock.save(&core.paths.instance("pack")).unwrap();
+        for version in ["1.0", "2.0"] {
+            for old in fs::read_dir(&mods).unwrap() {
+                fs::remove_file(old.unwrap().path()).unwrap();
+            }
+            fs::write(mods.join(format!("tidy-{version}.jar")), version).unwrap();
+            lock.reconcile(&core.paths.game("pack"), &core.store)
+                .unwrap();
+            lock.mods[0].name = "Tidy".into();
+            lock.mods[0].version = Some(version.into());
+            lock.save(&core.paths.instance("pack")).unwrap();
+            core.trail("pack")
+                .mark(version, crate::waymarks::WaymarkKind::Update)
+                .unwrap();
+        }
+        let since = SystemTime::now() - std::time::Duration::from_secs(60);
+        let latest = core.paths.game("pack").join("logs/latest.log");
+        fs::create_dir_all(latest.parent().unwrap()).unwrap();
+        fs::write(latest, log).unwrap();
+        let report = core.explain_crash("pack", since);
+        (dir, report)
+    }
+
+    #[test]
+    fn a_crash_names_the_mod_and_the_version_to_go_back_to() {
+        let (_dir, report) = crashed("Mod File: /game/mods/tidy-2.0.jar");
+        assert_eq!(report.mods.len(), 1);
+        assert_eq!(report.mods[0].name, "Tidy");
+        assert_eq!(report.mods[0].previous.as_deref(), Some("1.0"));
+        assert_eq!(report.findings, [], "naming the mod says it all");
+        assert_eq!(report.can_search, cfg!(windows));
+    }
+
+    #[test]
+    fn turning_off_a_crashing_mod_takes_what_needs_it_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(dir.path(), crate::event::silent()).unwrap();
+        let mods = core.paths.game("pack").join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        for name in ["base", "addon", "other"] {
+            fs::write(mods.join(format!("{name}.jar")), name).unwrap();
+        }
+        let mut lock = Lockfile::new("1.21.4", crate::lock::Loader::default());
+        lock.save(&core.paths.instance("pack")).unwrap();
+        lock.reconcile(&core.paths.game("pack"), &core.store)
+            .unwrap();
+        let hash = |lock: &Lockfile, file: &str| {
+            let found = lock.mods.iter().find(|entry| entry.file == file);
+            found.unwrap().hash.clone()
+        };
+        let base = hash(&lock, "base.jar");
+        for entry in &mut lock.mods {
+            if entry.file == "addon.jar" {
+                entry.requires = vec![base.clone()];
+            }
+        }
+        lock.save(&core.paths.instance("pack")).unwrap();
+
+        let others = core.turn_off_crashing("pack", &base).unwrap();
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].hash, hash(&lock, "addon.jar"));
+        let lock = core.lockfile("pack").unwrap();
+        let on: Vec<&str> = lock
+            .mods
+            .iter()
+            .filter(|entry| entry.enabled)
+            .map(|entry| entry.file.as_str())
+            .collect();
+        assert_eq!(on, ["other.jar"]);
+        assert!(mods.join("base.jar.disabled").exists());
+    }
+
+    #[test]
+    fn a_crash_while_playing_can_t_be_searched_for() {
+        let (_dir, report) = crashed("Sound engine started\nsomething else");
+        assert!(report.mods.is_empty() && !report.can_search);
+        assert_eq!(report.findings.len(), 1);
+        let (_dir, report) = crashed("Pixel format not accelerated\nMod File: tidy-2.0.jar");
+        assert!(report.mods.is_empty() && !report.can_search);
     }
 
     #[test]
@@ -390,7 +615,7 @@ mod tests {
         let log = "org.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError\nMixin apply for mod create failed create.mixins.json:FooMixin";
         let found = analyze(log);
         assert_eq!(found[0].suspects, ["create"]);
-        assert_eq!(found[0].fix, Fix::RunBisect);
+        assert_eq!(found[0].fix, Fix::LookAtMods);
     }
 
     #[test]
@@ -404,7 +629,7 @@ mod tests {
     #[test]
     fn a_driver_name_alone_is_not_a_driver_crash() {
         let found = analyze("Loaded driver ig9icd64.dll\nEverything is fine");
-        assert_eq!(found[0].fix, Fix::RunBisect);
+        assert_eq!(found[0].fix, Fix::LookAtMods);
     }
 
     #[test]
@@ -417,6 +642,6 @@ mod tests {
     fn offers_bisect_when_nothing_matches() {
         let found = analyze("something unrecognised happened");
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].fix, Fix::RunBisect);
+        assert_eq!(found[0].fix, Fix::LookAtMods);
     }
 }

@@ -1,7 +1,7 @@
 //! Exports an instance as a modpack, or as a plain list of what's in it. Files
-//! a store can provide are linked, so nothing is redistributed. Anything else
-//! has to travel inside the pack, and the report names those files so the
-//! player can check they're allowed to share them before sending it on.
+//! a store can provide are linked, unless the player wants every mod inside the pack.
+//! Anything else has to travel inside it either way, and the report names those files
+//! so the player can check they're allowed to share them before sending it on.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use walkdir::WalkDir;
-use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 use crate::Core;
 use crate::content::ContentKind;
@@ -151,9 +151,18 @@ fn write_pack(
         zip.start_file(index_name, options).map_err(problem)?;
         zip.write_all(serde_json::to_string_pretty(index)?.as_bytes())?;
         for (relative, source) in overrides {
+            // Jars and zips are packed already, and doing it again only takes time.
+            let packed = Path::new(relative)
+                .extension()
+                .is_some_and(|ending| ending == "jar" || ending == "zip");
+            let options = if packed {
+                options.compression_method(CompressionMethod::Stored)
+            } else {
+                options
+            };
             zip.start_file(format!("overrides/{relative}"), options)
                 .map_err(problem)?;
-            zip.write_all(&fs::read(source)?)?;
+            std::io::copy(&mut fs::File::open(source)?, &mut zip)?;
         }
         zip.finish().map_err(problem)?;
         Ok(())
@@ -268,12 +277,32 @@ fn mod_list_text(lock: &Lockfile, format: ListFormat) -> String {
     out
 }
 
+/// Every file's hash as Modrinth knows it, worked out for the ones that came from
+/// somewhere else, because many of those are on Modrinth as well.
+async fn remote_hashes(files: Vec<(Option<String>, PathBuf)>) -> Result<Vec<Option<String>>> {
+    tokio::task::spawn_blocking(move || {
+        let missing: Vec<PathBuf> = files
+            .iter()
+            .filter(|(known, _)| known.is_none())
+            .map(|(_, path)| path.clone())
+            .collect();
+        let mut worked_out = crate::identify::hash_all(&missing).into_iter();
+        files
+            .into_iter()
+            .map(|(known, _)| known.or_else(|| worked_out.next().flatten()))
+            .collect()
+    })
+    .await
+    .map_err(|error| Error::Other(error.to_string()))
+}
+
 impl Core {
     pub fn mod_list(&self, id: &str, format: ListFormat) -> Result<String> {
-        Ok(mod_list_text(&self.lockfile(id)?, format))
+        Ok(mod_list_text(&self.lockfile_as_it_is(id)?, format))
     }
 
-    /// Writes an instance to `target` as a pack others can install.
+    /// Writes an instance to `target` as a pack others can install. With `whole`, a
+    /// Modrinth pack holds every mod itself, so installing it needs no store.
     pub async fn export_pack(
         &self,
         id: &str,
@@ -281,9 +310,10 @@ impl Core {
         format: PackFormat,
         name: &str,
         version: &str,
+        whole: bool,
     ) -> Result<PackExport> {
         let instance = self.instance(id)?;
-        let lock = self.lockfile(id)?;
+        let lock = self.lockfile_as_it_is(id)?;
         let name = if name.trim().is_empty() {
             instance.name.as_str()
         } else {
@@ -291,7 +321,7 @@ impl Core {
         };
         match format {
             PackFormat::Modrinth => {
-                self.export_modrinth(&instance, &lock, target, name, version)
+                self.export_modrinth(&instance, &lock, target, name, version, whole)
                     .await
             }
             PackFormat::CurseForge => {
@@ -307,23 +337,30 @@ impl Core {
         target: &Path,
         name: &str,
         version: &str,
+        whole: bool,
     ) -> Result<PackExport> {
         let entries = pack_entries(lock);
-        let hashes: Vec<String> = entries
-            .iter()
-            .filter_map(|(_, _, entry)| entry.remote_hash.clone())
-            .collect();
+        let game = self.paths.game(&instance.id);
+        let hashes = if whole {
+            vec![None; entries.len()]
+        } else {
+            let files = entries
+                .iter()
+                .map(|(_, _, entry)| (entry.remote_hash.clone(), self.store.path_of(&entry.hash)))
+                .collect();
+            remote_hashes(files).await?
+        };
+        let wanted: Vec<String> = hashes.iter().flatten().cloned().collect();
         let mut known = std::collections::HashMap::new();
-        for chunk in hashes.chunks(LOOKUP_BATCH) {
+        for chunk in wanted.chunks(LOOKUP_BATCH) {
             known.extend(modrinth::versions_for_files(&self.net, chunk).await?);
         }
 
-        let game = self.paths.game(&instance.id);
         let mut overrides = config_overrides(&game)?;
         let mut linked = Vec::new();
         let mut bundled = Vec::new();
-        for (kind, path, entry) in &entries {
-            let file = entry.remote_hash.as_ref().and_then(|hash| {
+        for ((kind, path, entry), hash) in entries.iter().zip(&hashes) {
+            let file = hash.as_ref().and_then(|hash| {
                 known
                     .get(hash)?
                     .files
@@ -540,6 +577,35 @@ mod tests {
             );
         }
         assert!(archive.by_name("manifest.json").is_ok());
+    }
+
+    /// A pack with everything inside, taken to another computer with nothing on it.
+    #[tokio::test]
+    async fn a_whole_pack_holds_every_mod_and_asks_no_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(dir.path().join("mine"), crate::event::silent()).unwrap();
+        let instance = core
+            .register_instance("Test", "1.21.4", Loader::default(), "x".into(), None)
+            .unwrap();
+        let game = core.paths.game(&instance.id);
+        fs::write(game.join("mods/sodium.jar"), b"sodium").unwrap();
+        fs::write(game.join("mods/jei.jar"), b"jei").unwrap();
+        let mut lock = lock();
+        lock.loader = Loader::default();
+        lock.save(&core.paths.instance(&instance.id)).unwrap();
+
+        let target = dir.path().join("Whole.mrpack");
+        let report = core
+            .export_pack(&instance.id, &target, PackFormat::Modrinth, "", "1", true)
+            .await
+            .unwrap();
+        assert_eq!(report.linked, 0);
+        assert_eq!(report.bundled, ["sodium", "jei"]);
+        let mut archive = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
+        for name in ["overrides/mods/sodium.jar", "overrides/mods/jei.jar"] {
+            let entry = archive.by_name(name).unwrap();
+            assert_eq!(entry.compression(), CompressionMethod::Stored);
+        }
     }
 
     #[test]

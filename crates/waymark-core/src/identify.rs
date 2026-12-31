@@ -29,20 +29,27 @@ const PACK_ICON: &str = "pack.png";
 pub const LOCAL_ICON: &str = "local:";
 
 fn sha512_of(path: &Path) -> Option<String> {
-    let mut file = fs::File::open(path).ok()?;
+    let (hash, _) = sha512_from(fs::File::open(path).ok()?).ok()?;
+    Some(hash)
+}
+
+/// The hash of everything a reader gives, and how much that was.
+pub(crate) fn sha512_from(mut from: impl Read) -> std::io::Result<(String, u64)> {
     let mut hasher = Sha512::new();
     let mut buffer = vec![0; 1 << 16];
+    let mut total = 0;
     loop {
-        let read = file.read(&mut buffer).ok()?;
+        let read = from.read(&mut buffer)?;
         if read == 0 {
-            return Some(hex::encode(hasher.finalize()));
+            return Ok((hex::encode(hasher.finalize()), total));
         }
+        total += read as u64;
         hasher.update(&buffer[..read]);
     }
 }
 
 /// Hashes across all cores, so a big imported pack doesn't take long.
-fn hash_all(files: &[PathBuf]) -> Vec<Option<String>> {
+pub(crate) fn hash_all(files: &[PathBuf]) -> Vec<Option<String>> {
     if files.is_empty() {
         return Vec::new();
     }

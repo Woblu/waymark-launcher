@@ -22,7 +22,6 @@ use crate::error::{Error, Result};
 use crate::event::{Event, Task};
 use crate::install::safe_relative;
 use crate::instance::Instance;
-use crate::library::BISECT_FILE;
 use crate::lock::Lockfile;
 use crate::trash::{TrashKind, Trashed};
 use crate::worlds::{LEVEL_FILE, level_from, read_world};
@@ -405,25 +404,14 @@ impl Core {
         if before.as_deref() == Some(now.as_str()) {
             return Ok(());
         }
-        // A crash search changes the mods every round. The marker stays as it was
-        // until the search is over, so each world is only backed up once, from
-        // before the first round.
-        let searching = self
-            .paths
-            .instance(&instance.id)
-            .join(BISECT_FILE)
-            .is_file();
         if before.is_some() && self.settings()?.back_up_worlds {
-            let since = searching.then(|| modified(&marker)).flatten();
-            self.back_up_recent(&instance.id, since)?;
+            self.back_up_recent(&instance.id)?;
         }
-        if before.is_none() || !searching {
-            crate::atomic::write(&marker, now.as_bytes())?;
-        }
+        crate::atomic::write(&marker, now.as_bytes())?;
         Ok(())
     }
 
-    fn back_up_recent(&self, id: &str, since: Option<i64>) -> Result<()> {
+    fn back_up_recent(&self, id: &str) -> Result<()> {
         // If the folder can't be read, making a backup fails too, and that's reported.
         let backups = self.world_backups(id).unwrap_or_default();
         let saves = self.paths.game(id).join("saves");
@@ -435,10 +423,7 @@ impl Core {
             // Backups are dated to the second, so a world saved within the same one
             // counts as changed.
             let changed = modified(&saves.join(&world.folder).join(LEVEL_FILE));
-            let covered = newest.is_some_and(|at| {
-                changed.is_some_and(|changed| changed <= at)
-                    || since.is_some_and(|since| at > since)
-            });
+            let covered = newest.is_some_and(|at| changed.is_some_and(|changed| changed <= at));
             if covered {
                 continue;
             }
@@ -716,35 +701,6 @@ mod tests {
         add_mod(&core, &instance.id, "one.jar");
         core.guard_worlds(&instance).unwrap();
         assert!(core.world_backups(&instance.id).unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_crash_search_backs_up_each_world_once() {
-        let (_dir, core, instance) = setup();
-        let id = &instance.id;
-        let world = add_world(&core, id, "Home", b"before the search");
-        core.guard_worlds(&instance).unwrap();
-        // The marker is from a while ago, as it is for anyone who played before.
-        let marker = core.paths.instance(id).join(PLAYED_WITH);
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&marker)
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(600))
-            .unwrap();
-        fs::write(core.paths.instance(id).join(BISECT_FILE), b"{}").unwrap();
-
-        for round in 0..5 {
-            add_mod(&core, id, &format!("{round}.jar"));
-            core.guard_worlds(&instance).unwrap();
-            // Opened during the round, without the mods it needs.
-            fs::write(world.join("region/r.0.0.mca"), b"ruined").unwrap();
-            fs::write(world.join(LEVEL_FILE), gzip_level("Home")).unwrap();
-        }
-        let backups = core.world_backups(id).unwrap();
-        assert_eq!(backups.len(), 1);
-        core.restore_backup(id, &backups[0].file).unwrap();
-        assert_eq!(chunks(&core, id, "Home"), b"before the search");
     }
 
     #[test]

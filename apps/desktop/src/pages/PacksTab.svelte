@@ -49,7 +49,7 @@
 
   const running = $derived(app.entry(id)?.running ?? false);
   const words = $derived(WORDS[kind] ?? WORDS.resourcepack!);
-  const ready = $derived(updates.filter((u) => !u.held));
+  const ready = $derived(updates.filter((u) => !u.held && !u.failed));
   const updatable = $derived(new Set(ready.map((u) => u.hash)));
   const shown = $derived.by(() => {
     const text = query.trim().toLowerCase();

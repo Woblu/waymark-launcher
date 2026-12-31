@@ -31,6 +31,10 @@ use crate::net::{Expected, Fetch};
 use crate::store::{Placement, hash_file};
 use crate::technic;
 use crate::waymarks::WaymarkKind;
+use recognise::Kept;
+
+pub(crate) mod listed;
+pub mod recognise;
 
 /// The hosts the `.mrpack` format allows files to come from.
 const ALLOWED_HOSTS: [&str; 4] = [
@@ -39,6 +43,9 @@ const ALLOWED_HOSTS: [&str; 4] = [
     "raw.githubusercontent.com",
     "gitlab.com",
 ];
+
+/// How many of a file's download addresses are tried.
+const MOST_MIRRORS: usize = 4;
 
 /// How many ids go in one bulk request, which keeps the URL a sensible length.
 const LOOKUP_BATCH: usize = 80;
@@ -669,22 +676,45 @@ impl Core {
         }
 
         let staged = self.staging_dir();
-        let fetches: Vec<Fetch> = wanted
+        let dests: Vec<PathBuf> = wanted
             .iter()
-            .filter_map(|file| {
-                Some(Fetch {
-                    url: file.downloads.first()?.clone(),
-                    dest: staged.join(&file.hashes.sha512[..32]),
-                    hash: Expected::Sha512(file.hashes.sha512.clone()),
-                    size: Some(file.file_size),
-                })
-            })
+            .map(|file| staged.join(&file.hashes.sha512[..32]))
             .collect();
-        self.net
-            .fetch_all(fetches, |done, total| {
-                task.progress(done, total, "Downloading pack files")
-            })
-            .await?;
+        self.reuse(
+            wanted
+                .iter()
+                .zip(&dests)
+                .map(|(file, dest)| (Kept::Sha512(file.hashes.sha512.clone()), dest.as_path())),
+        )?;
+        // A file can be in several places, and the next one is for when the first is
+        // down. What's already here isn't fetched again.
+        let places = wanted.iter().map(|file| file.downloads.len()).max();
+        let places = places.unwrap_or(0).min(MOST_MIRRORS);
+        for place in 0..places {
+            let fetches: Vec<Fetch> = wanted
+                .iter()
+                .zip(&dests)
+                .filter_map(|(file, dest)| {
+                    Some(Fetch {
+                        url: file.downloads.get(place).or(file.downloads.last())?.clone(),
+                        dest: dest.clone(),
+                        hash: Expected::Sha512(file.hashes.sha512.clone()),
+                        size: Some(file.file_size),
+                    })
+                })
+                .collect();
+            let fetched = self
+                .net
+                .fetch_all(fetches, |done, total| {
+                    task.progress(done, total, "Downloading pack files")
+                })
+                .await;
+            match fetched {
+                Ok(()) => break,
+                Err(error) if place + 1 == places => return Err(error),
+                Err(error) => tracing::warn!(%error, "trying a pack's other download addresses"),
+            }
+        }
 
         task.progress(0, 1, "Storing pack files");
         let mut files = BTreeMap::new();
@@ -738,12 +768,39 @@ impl Core {
             .mod_loaders
             .first()
             .map_or_else(Loader::default, |l| curse_loader(&l.id));
-        let wanted: Vec<&CurseFileRef> = manifest.files.iter().filter(|f| f.required).collect();
-        let ids: Vec<u64> = wanted.iter().map(|f| f.file_id).collect();
-        let projects: Vec<u64> = wanted.iter().map(|f| f.project_id).collect();
-
+        let ids: Vec<u64> = manifest
+            .files
+            .iter()
+            .filter(|file| file.required)
+            .map(|file| file.file_id)
+            .collect();
         task.progress(0, 1, "Reading the pack");
-        let remote = curseforge::files_by_id(&self.net, &ids).await?;
+        // A pack can carry everything itself, and then there's nothing to ask for.
+        let (mut files, manual) = if ids.is_empty() {
+            Default::default()
+        } else {
+            let remote = curseforge::files_by_id(&self.net, &ids).await?;
+            self.fetch_curse_files(remote, task).await?
+        };
+        self.add_overrides(path, vec![manifest.overrides.clone()], &mut files)
+            .await?;
+
+        Ok(PackTree {
+            name: manifest.name,
+            minecraft: manifest.minecraft.version,
+            loader,
+            files: files.into_values().collect(),
+            manual,
+        })
+    }
+
+    /// Downloads files CurseForge described, and says which ones the player has to get.
+    async fn fetch_curse_files(
+        &self,
+        remote: Vec<curseforge::File>,
+        task: &Task,
+    ) -> Result<(BTreeMap<String, TreeFile>, Vec<ManualFile>)> {
+        let projects: Vec<u64> = remote.iter().map(|file| file.mod_id).collect();
         let details = curseforge::mods_by_id(&self.net, &projects).await?;
         let names: BTreeMap<u64, &curseforge::Mod> = details.iter().map(|m| (m.id, m)).collect();
 
@@ -814,6 +871,15 @@ impl Core {
                 }
             }
         }
+        let dests: Vec<PathBuf> = ready
+            .iter()
+            .map(|file| staged.join(&file.file_name))
+            .collect();
+        self.reuse(ready.iter().zip(&dests).filter_map(|(file, dest)| {
+            // Without a checksum there's no telling whether it's the right one.
+            let known = from_modrinth.contains_key(&file.id) || file.sha1().is_some();
+            known.then_some((Kept::CurseForge(file.id), dest.as_path()))
+        }))?;
         self.net
             .fetch_all(fetches, |done, total| {
                 task.progress(done, total, "Downloading pack files")
@@ -857,16 +923,7 @@ impl Core {
             );
         }
         let _ = fs::remove_dir_all(&staged);
-        self.add_overrides(path, vec![manifest.overrides.clone()], &mut files)
-            .await?;
-
-        Ok(PackTree {
-            name: manifest.name,
-            minecraft: manifest.minecraft.version,
-            loader,
-            files: files.into_values().collect(),
-            manual,
-        })
+        Ok((files, manual))
     }
 
     pub(crate) fn staging_dir(&self) -> Staging {
@@ -920,7 +977,7 @@ impl Core {
             }
         }
         let _ = fs::remove_dir_all(&staged);
-        Ok(())
+        self.recognise(files).await
     }
 
     /// Downloads an ATLauncher pack's newest version that Waymark can install.
@@ -1858,15 +1915,17 @@ impl Core {
             let entry = pack_mod(file, &pack_name);
             match old {
                 Some(index) => {
+                    let hash = entry.hash.clone();
                     let current = &mut lock.mods[index];
                     current.file = entry.file;
-                    current.hash = entry.hash;
+                    let replaced = std::mem::replace(&mut current.hash, entry.hash);
                     current.size = entry.size;
                     current.source = entry.source;
                     current.remote_hash = entry.remote_hash;
                     current.version = entry.version;
                     current.name = entry.name;
                     current.icon = entry.icon.or(current.icon.take());
+                    lock.follow(&replaced, &hash);
                 }
                 None => {
                     let mut entry = entry;

@@ -152,6 +152,9 @@ impl Core {
     /// stored file is sealed read-only, including any stored by older versions.
     pub fn tidy(&self) -> Result<()> {
         self.store.seal_all();
+        self.end_old_searches();
+        #[cfg(windows)]
+        self.clear_trials();
         self.purge_trash()
     }
 

@@ -16,7 +16,6 @@ use tokio::process::{Child, Command};
 use crate::Core;
 use crate::auth::Session;
 use crate::brand::{PRODUCT_NAME, VERSION};
-use crate::crash;
 use crate::error::{Error, Result};
 use crate::event::{Event, Task};
 use crate::gamelog::next_line_lossy;
@@ -747,7 +746,15 @@ impl Core {
             let played_secs = began.elapsed().as_secs();
             let code = status.and_then(|s| s.code());
             let crashed = status.is_some_and(|s| !s.success());
-            let crash = crashed.then(|| crash::inspect(&core.paths.game(&id), began_at));
+            let crash = if crashed {
+                // It reads through every mod, which would hold up everything else.
+                let (core, id) = (core.clone(), id.clone());
+                tokio::task::spawn_blocking(move || core.explain_crash(&id, began_at))
+                    .await
+                    .ok()
+            } else {
+                None
+            };
 
             if let Some(script) = instance
                 .options

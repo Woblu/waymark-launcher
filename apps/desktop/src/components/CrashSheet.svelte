@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { api } from '../lib/api';
   import type { Finding } from '../lib/api';
   import { app } from '../lib/state.svelte';
+  import CrashMods from './CrashMods.svelte';
   import Modal from './Modal.svelte';
 
   const crash = $derived(app.crash!);
   const entry = $derived(app.entry(crash.instance));
-  const unclear = $derived(crash.report.findings.every((finding) => finding.fix.kind === 'runBisect'));
+  const mods = $derived(crash.report.mods);
+  let fixed = $state(false);
   /** The crash report as the Logs tab lists it, like `crash-reports/crash-2026-11-04.txt`. */
   const reportPath = $derived(crash.report.reportFile ? `crash-reports/${crash.report.reportFile.split(/[\\/]/).pop()}` : null);
 
@@ -14,17 +15,16 @@
     app.crash = null;
   }
 
-  async function search() {
+  function search() {
     const id = crash.instance;
     close();
-    try {
-      await api.startBisect(id);
-      await app.refresh();
-      app.contentTick++;
-      app.open(id, 'mods');
-    } catch (error) {
-      app.fail(error, 'Could not start the search');
-    }
+    void app.findCrash(id);
+  }
+
+  function play() {
+    const id = crash.instance;
+    close();
+    void app.play(id);
   }
 
   function openTab(tab: 'trail' | 'settings' | 'mods', field?: string) {
@@ -91,14 +91,27 @@
       </li>
     {/each}
   </ul>
+  {#if mods.length}
+    <div class="likely">
+      <p class="muted">{mods.length === 1 ? 'The crash points at this mod.' : 'The crash points at these mods, the likeliest first.'}</p>
+      <CrashMods id={crash.instance} {mods} onfixed={() => (fixed = true)} />
+    </div>
+  {/if}
+  {#if crash.report.canSearch && !fixed}
+    <p class="muted small search">Waymark Launcher can find the mod for you by starting the game out of sight with different mods on.</p>
+  {/if}
   <div class="files">
     {#if reportPath}<button class="link" onclick={() => openLog(reportPath)}>Open crash report</button>{/if}
     <button class="link" onclick={() => openLog(null)}>Open log</button>
     <button class="link" onclick={() => openLog(reportPath, true)}>{reportPath ? 'Share crash report' : 'Share log'}</button>
   </div>
   <div class="actions">
-    <button class="btn" class:primary={!unclear} onclick={() => openTab('trail')}>Go back to a waymark</button>
-    <button class="btn" class:primary={unclear} onclick={search}>Search for the cause</button>
+    <button class="btn" onclick={() => openTab('trail')}>Go back to a waymark</button>
+    {#if fixed}
+      <button class="btn primary" onclick={play}>Play again</button>
+    {:else if crash.report.canSearch}
+      <button class="btn" class:primary={!mods.length} onclick={search}>Find the mod for me</button>
+    {/if}
   </div>
 </Modal>
 
@@ -109,6 +122,9 @@
   p { margin-top: 2px; }
   .how { margin-top: 6px; }
   .fix { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .likely { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .likely p { margin: 0 0 8px; }
+  .search { margin-top: 12px; }
   .files { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 12px; }
   .link { color: var(--text-2); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
   .link:hover { color: var(--text); }

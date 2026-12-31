@@ -1,9 +1,10 @@
 <script lang="ts">
   import { Ellipsis, FolderOpen, Plus } from '@lucide/svelte';
   import Art from '../components/Art.svelte';
+  import CrashNotice from '../components/CrashNotice.svelte';
   import ManualFiles from '../components/ManualFiles.svelte';
   import { api, instanceIcon, openFolder } from '../lib/api';
-  import type { BisectView, ContentKind, ManualFile, PackUpdate, Verdict } from '../lib/api';
+  import type { ContentKind, ManualFile, PackUpdate } from '../lib/api';
   import { loaderName, playtime, timeAgo } from '../lib/format';
   import { instanceMenu } from '../lib/instance-menu';
   import { app } from '../lib/state.svelte';
@@ -41,20 +42,10 @@
   const tabs = $derived(TABS.filter((item) => !vanilla || !CONTENT_TABS.some((tab) => tab.id === item.id) || filled.includes(item.id)));
   const picture = $derived(entry ? instanceIcon(entry, app.iconTick) : undefined);
 
-  let search = $state<BisectView | null>(null);
   let packUpdate = $state<PackUpdate | null>(null);
   let updatingPack = $state(false);
   let manual = $state<ManualFile[]>([]);
   let showManual = $state(false);
-
-  $effect(() => {
-    app.contentTick;
-    // A finished search has no status on disk, so keep its result on screen
-    // until the player dismisses it.
-    api.bisectStatus(id).then((view) => {
-      if (view || search?.status === 'testing') search = view;
-    });
-  });
 
   $effect(() => {
     app.contentTick;
@@ -108,27 +99,6 @@
     updatingPack = false;
   }
 
-  async function report(verdict: Verdict) {
-    try {
-      search = await api.reportBisect(id, verdict);
-      app.contentTick++;
-      await app.refresh();
-    } catch (error) {
-      app.fail(error);
-    }
-  }
-
-  async function stopSearch() {
-    try {
-      await api.cancelBisect(id);
-      search = null;
-      app.contentTick++;
-      await app.refresh();
-    } catch (error) {
-      app.fail(error);
-    }
-  }
-
   async function openGameFolder() {
     await openFolder(await api.gameDirectory(id));
   }
@@ -138,10 +108,10 @@
   <div class="page">
     <div class="scene top">
       <Art seed={entry.name} width={480} height={100} />
-      <div class="title">
+      <div class="heading">
         {#if picture}<img class="picture" src={picture} alt="" />{/if}
         <div class="names">
-          <h1 class="truncate">{entry.name}</h1>
+          <h1 class="name truncate">{entry.name}</h1>
           <p class="facts">
             {loaderName(entry.loader.kind)} {entry.minecraft}{entry.loader.version ? `, ${entry.loader.version}` : ''}
             {#if entry.playtimeSecs >= 60}<span>{playtime(entry.playtimeSecs)}</span>{/if}
@@ -155,27 +125,7 @@
       </div>
     </div>
 
-    {#if search?.status === 'testing'}
-      <div class="notice">
-        <span><strong>Crash search, test {search.round} of about {search.estimate}.</strong> {search.enabled} of {search.total} mods are on. Launch the game and report what happens.</span>
-        <button class="btn" onclick={stopSearch}>Stop search</button>
-        <button class="btn" onclick={() => report('works')}>It worked</button>
-        <button class="btn" onclick={() => report('crashes')}>It crashed</button>
-      </div>
-    {:else if search?.status === 'found'}
-      <div class="notice">
-        <span>
-          <strong>{`Found: ${search.culprits.join(', ')}.`}</strong>
-          {search.culprits.length === 1 ? 'It has been switched off and your other mods are back on.' : 'They have been switched off and your other mods are back on.'}
-        </span>
-        <button class="btn" onclick={() => (search = null)}>Done</button>
-      </div>
-    {:else if search?.status === 'notAMod'}
-      <div class="notice">
-        <span><strong>A mod isn't the cause.</strong> The game crashes with every mod off. Your mods are back as they were.</span>
-        <button class="btn" onclick={() => (search = null)}>Done</button>
-      </div>
-    {/if}
+    <CrashNotice {id} />
 
     {#if manual.length}
       <div class="notice">
@@ -232,7 +182,7 @@
 <style>
   .page { display: flex; flex-direction: column; height: 100%; }
   .top { flex: none; height: clamp(120px, 21vh, 170px); }
-  .title { position: absolute; right: var(--gutter); bottom: 10px; left: var(--gutter); z-index: 1; display: flex; align-items: flex-end; gap: 8px; }
+  .heading { position: absolute; right: var(--gutter); bottom: 10px; left: var(--gutter); z-index: 1; display: flex; align-items: flex-end; gap: 8px; }
   .picture { flex: none; width: 56px; height: 56px; margin-right: 6px; clip-path: var(--stepped); object-fit: cover; }
   .names { flex: 1; min-width: 0; }
   h1 { font-size: 30px; letter-spacing: -0.025em; }

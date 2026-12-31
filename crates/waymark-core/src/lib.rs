@@ -6,6 +6,7 @@ pub mod atomic;
 pub mod auth;
 pub mod backups;
 pub mod bisect;
+pub(crate) mod blame;
 pub mod brand;
 pub mod content;
 pub mod crash;
@@ -16,6 +17,7 @@ pub mod error;
 pub mod event;
 pub mod export;
 pub mod external;
+pub mod find_crash;
 pub mod ftb;
 pub mod gamelog;
 #[cfg(windows)]
@@ -25,6 +27,8 @@ pub mod identify;
 pub mod install;
 pub mod instance;
 pub mod java;
+#[cfg(any(windows, test))]
+pub(crate) mod keep;
 pub mod launch;
 pub mod library;
 pub mod loaders;
@@ -55,6 +59,9 @@ pub mod store;
 pub mod sync;
 pub mod technic;
 pub mod trash;
+#[cfg(any(windows, test))]
+pub(crate) mod trial;
+pub(crate) mod versions;
 pub mod waymarks;
 pub mod worlds;
 
@@ -150,7 +157,7 @@ pub struct Core {
     pub(crate) games: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     /// Instances whose files something is using. See `Core::claim`.
     pub(crate) claimed: Arc<Mutex<HashSet<String>>>,
-    /// Updates being checked out of sight, with what ends each check early.
+    /// Checks and crash searches running out of sight, with what ends each one early.
     pub(crate) checks: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     pub(crate) hosts: Arc<Mutex<HashMap<String, hosting::Host>>>,
     /// The hosted server friends can see, and what they were last told about it.
