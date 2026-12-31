@@ -11,7 +11,7 @@
   import type { Explained } from '../lib/errors';
   import { number, titleCase } from '../lib/format';
   import { tabKeys } from '../lib/tabs';
-  import { GROUP_NAMES, GROUP_ORDER, LANGUAGE_IDS, REGION_IDS, categoryName, contentLine, languageName, linkedInstance, playersLine, regionName, serverPicture } from '../lib/servers';
+  import { GROUP_NAMES, GROUP_ORDER, LANGUAGE_IDS, REGION_IDS, categoryName, contentLine, languageName, linkedInstance, onlineLine, regionName, serverPicture } from '../lib/servers';
   import type { ServerPreview } from '../lib/servers';
   import { app } from '../lib/state.svelte';
   import ServerPage from './ServerPage.svelte';
@@ -240,7 +240,7 @@
                 </button>
                 <div class="foot">
                   <span class="facts">
-                    <span class="status tabular" class:on={server.online}><span class="mark"></span>{playersLine(server)}</span>
+                    <span class="status tabular" class:on={server.online}><span class="mark"></span><span class="truncate">{onlineLine(server)}</span></span>
                     {#if server.region}<span class="faint region">{regionName(server.region)}</span>{/if}
                   </span>
                   <span class="buttons">

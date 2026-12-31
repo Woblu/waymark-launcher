@@ -1,5 +1,7 @@
 //! The Modrinth API.
 
+use std::collections::{BTreeMap, HashMap};
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -421,13 +423,57 @@ pub async fn versions(
 }
 
 /// Asks for the newest version of many files in one request, keyed by sha512.
+///
+/// A file only moves to something at least as finished as itself, so a full release
+/// is never swapped for a beta, and someone on a beta keeps getting newer ones.
 pub async fn latest_for_files(
     net: &Net,
     hashes: &[String],
     minecraft: &str,
     loader: LoaderKind,
     kind: ContentKind,
-) -> Result<std::collections::HashMap<String, Version>> {
+) -> Result<HashMap<String, Version>> {
+    let installed = versions_for_files(net, hashes).await?;
+    let mut latest = HashMap::new();
+    for (channels, hashes) in by_channel(hashes, &installed) {
+        latest.extend(latest_in(net, &hashes, minecraft, loader, kind, channels).await?);
+    }
+    Ok(latest)
+}
+
+/// Which kinds of version may replace one of this kind.
+fn at_least_as_finished(version_type: &str) -> &'static [&'static str] {
+    match version_type {
+        "alpha" => &["release", "beta", "alpha"],
+        "beta" => &["release", "beta"],
+        _ => &["release"],
+    }
+}
+
+/// Splits files by what may replace them, since one request can only ask for one set.
+fn by_channel(
+    hashes: &[String],
+    installed: &HashMap<String, Version>,
+) -> BTreeMap<&'static [&'static str], Vec<String>> {
+    let mut groups: BTreeMap<_, Vec<String>> = BTreeMap::new();
+    for hash in hashes {
+        let kind = installed.get(hash).map_or("", |v| v.version_type.as_str());
+        groups
+            .entry(at_least_as_finished(kind))
+            .or_default()
+            .push(hash.clone());
+    }
+    groups
+}
+
+async fn latest_in(
+    net: &Net,
+    hashes: &[String],
+    minecraft: &str,
+    loader: LoaderKind,
+    kind: ContentKind,
+    channels: &[&str],
+) -> Result<HashMap<String, Version>> {
     Ok(net
         .client()
         .post(format!("{API}/version_files/update"))
@@ -436,6 +482,7 @@ pub async fn latest_for_files(
             "algorithm": "sha512",
             "loaders": version_loaders(kind, loader),
             "game_versions": [minecraft],
+            "version_types": channels,
         }))
         .send()
         .await?
@@ -445,18 +492,12 @@ pub async fn latest_for_files(
 }
 
 /// Identifies files by hash. Files Modrinth doesn't know are left out.
-pub async fn versions_for_files(
-    net: &Net,
-    hashes: &[String],
-) -> Result<std::collections::HashMap<String, Version>> {
+pub async fn versions_for_files(net: &Net, hashes: &[String]) -> Result<HashMap<String, Version>> {
     identify(net, hashes, "sha512").await
 }
 
 /// The same lookup by SHA-1, which is the hash CurseForge gives for its files.
-pub async fn versions_for_sha1(
-    net: &Net,
-    hashes: &[String],
-) -> Result<std::collections::HashMap<String, Version>> {
+pub async fn versions_for_sha1(net: &Net, hashes: &[String]) -> Result<HashMap<String, Version>> {
     identify(net, hashes, "sha1").await
 }
 
@@ -464,7 +505,7 @@ async fn identify(
     net: &Net,
     hashes: &[String],
     algorithm: &str,
-) -> Result<std::collections::HashMap<String, Version>> {
+) -> Result<HashMap<String, Version>> {
     Ok(net
         .client()
         .post(format!("{API}/version_files"))
@@ -555,6 +596,43 @@ mod tests {
     fn falls_back_to_a_prerelease_when_there_is_nothing_else() {
         let versions = [version("3", "alpha"), version("2", "beta")];
         assert_eq!(pick(&versions).unwrap().id, "3");
+    }
+
+    #[test]
+    fn an_update_is_never_less_finished_than_what_it_replaces() {
+        let installed = HashMap::from([
+            ("r".to_string(), version("1", "release")),
+            ("b".to_string(), version("2", "beta")),
+            ("a".to_string(), version("3", "alpha")),
+        ]);
+        let hashes = ["r", "b", "a", "unknown"].map(String::from);
+        let groups = by_channel(&hashes, &installed);
+        assert_eq!(groups[&["release"][..]], ["r", "unknown"]);
+        assert_eq!(groups[&["release", "beta"][..]], ["b"]);
+        assert_eq!(groups[&["release", "beta", "alpha"][..]], ["a"]);
+    }
+
+    /// Asks for updates to Mod Menu 17.0.1, a release that newer betas followed.
+    #[tokio::test]
+    #[ignore = "talks to Modrinth"]
+    async fn live_a_release_is_not_updated_to_a_beta() {
+        let net = Net::new().unwrap();
+        for (id, beta_may_follow) in [("cLkYaVuL", false), ("j2vTurvl", true)] {
+            let ours = &versions_by_id(&net, &[id.to_string()]).await.unwrap()[0];
+            let hash = ours.primary_file().unwrap().hashes.sha512.clone();
+            let latest = latest_for_files(
+                &net,
+                std::slice::from_ref(&hash),
+                "1.21.11",
+                LoaderKind::Fabric,
+                ContentKind::Mod,
+            )
+            .await
+            .unwrap();
+            let found = &latest[&hash];
+            assert!(found.date_published >= ours.date_published);
+            assert!(beta_may_follow || found.version_type == "release");
+        }
     }
 
     #[test]

@@ -153,7 +153,7 @@ impl Jars {
             found.extend(self.0.iter().position(|jar| jar.file == file));
         }
         if found.is_empty() {
-            found.extend(self.running(text));
+            found = self.running(text);
         }
         let mut seen = BTreeSet::new();
         found
@@ -163,25 +163,54 @@ impl Jars {
             .collect()
     }
 
-    /// The mod whose code was running when it broke, from the innermost cause outwards.
-    /// A library is at the bottom of many traces it did nothing wrong in, so one is
-    /// only named when no other mod is there.
-    fn running(&self, text: &str) -> Option<usize> {
-        let trace = final_trace(text)?;
+    /// The mod whose code was running when it broke, from the innermost cause outwards,
+    /// then any mod whose code the error itself names, since two mods that can't work
+    /// together often fail in one over something from the other. A library is at the
+    /// bottom of many traces it did nothing wrong in, so one is only named when no other
+    /// mod is there.
+    fn running(&self, text: &str) -> Vec<usize> {
+        let Some(trace) = final_trace(text) else {
+            return Vec::new();
+        };
         let needed: BTreeSet<String> = self.needs().into_values().flatten().collect();
         let mut library = None;
         for cause in causes(trace).iter().rev() {
-            for frame in cause {
+            let mut found = Vec::new();
+            for frame in &cause.frames {
                 let Some(at) = self.in_frame(frame) else {
                     continue;
                 };
                 if !needed.contains(&self.0[at].hash) {
-                    return Some(at);
+                    found.push(at);
+                    break;
                 }
                 library.get_or_insert(at);
             }
+            found.extend(
+                cause
+                    .message
+                    .iter()
+                    .flat_map(|line| self.in_message(line))
+                    .filter(|at| !needed.contains(&self.0[*at].hash)),
+            );
+            if !found.is_empty() {
+                return found;
+            }
         }
-        library
+        library.into_iter().collect()
+    }
+
+    /// The mods whose classes an error message mentions, written with dots or slashes.
+    fn in_message(&self, line: &str) -> Vec<usize> {
+        line.split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '/' | '_' | '$')))
+            .filter_map(|word| {
+                let word = word.replace('/', ".");
+                // The end is a class, or a class and something in it.
+                let (class, _) = word.trim_matches('.').rsplit_once('.')?;
+                self.coded_in(class)
+                    .or_else(|| self.coded_in(class.rsplit_once('.')?.0))
+            })
+            .collect()
     }
 
     fn in_frame(&self, frame: &str) -> Option<usize> {
@@ -190,16 +219,35 @@ impl Jars {
         let method = parts.next()?;
         let module = parts.next().and_then(|name| name.split('@').next());
         let (class, method) = method.rsplit_once('.')?;
-        module
+        // Code a mixin added belongs to the mod that added it, not to the class it's in.
+        added_by(method)
             .and_then(|id| self.owner(id))
+            .or_else(|| module.and_then(|id| self.owner(id)))
             .or_else(|| self.coded_in(class.rsplit_once('.')?.0))
-            // Code a mixin put into the game: `handler$zza000$sodium$onRender`.
-            .or_else(|| {
-                let mut pieces = method.split('$');
-                pieces.next();
-                pieces.find_map(|piece| self.owner(piece))
-            })
     }
+}
+
+/// The mod id in a method a mixin added: `handler$zza000$sodium$onRender`. The part
+/// before the id is made up by the mixin library, which tells these from ordinary names
+/// with a dollar sign in them.
+fn added_by(method: &str) -> Option<&str> {
+    let mut pieces = method.split('$');
+    pieces.find(|piece| {
+        let hex = |text: &str| {
+            text.len() >= 3
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        let letters = piece.bytes().take_while(u8::is_ascii_lowercase).count();
+        (letters >= 3 && hex(&piece[letters..])) || piece.strip_prefix("md").is_some_and(hex)
+    })?;
+    pieces.next()
+}
+
+/// Whether a line is a loader's advice about mods that load fine without it.
+pub(crate) fn only_advice(line: &str) -> bool {
+    line.contains("- Mod '") && (line.contains(" recommends ") || line.contains(" conflicts with "))
 }
 
 /// The part of the text with the trace of what finally stopped the game.
@@ -214,24 +262,31 @@ fn final_trace(text: &str) -> Option<&str> {
     Some(&text[at..])
 }
 
-/// The stack frames of the first trace, split where each cause begins.
-fn causes(trace: &str) -> Vec<Vec<&str>> {
-    let mut out = vec![Vec::new()];
-    let mut inside = false;
+#[derive(Default)]
+struct Cause<'a> {
+    message: Vec<&'a str>,
+    frames: Vec<&'a str>,
+}
+
+/// The first trace, split where each cause begins.
+fn causes(trace: &str) -> Vec<Cause<'_>> {
+    let mut out = Vec::new();
+    let mut cause = Cause::default();
     for line in trace.lines().map(str::trim) {
         if let Some(frame) = line.strip_prefix("at ") {
-            inside = true;
-            if let Some((method, _)) = frame.split_once('(')
-                && let Some(last) = out.last_mut()
-            {
-                last.push(method);
-            }
+            cause
+                .frames
+                .extend(frame.split_once('(').map(|(method, _)| method));
         } else if line.starts_with("Caused by:") {
-            out.push(Vec::new());
-        } else if inside && line.is_empty() {
+            out.push(std::mem::take(&mut cause));
+            cause.message.push(line);
+        } else if cause.frames.is_empty() {
+            cause.message.push(line);
+        } else if line.is_empty() {
             break;
         }
     }
+    out.push(cause);
     out
 }
 
@@ -273,6 +328,9 @@ fn named(text: &str) -> Vec<String> {
         // Forge heads the part of its report about a broken mod with its id.
         if let Some(id) = line.trim().strip_prefix("-- MOD ") {
             take(Some(id));
+        }
+        if only_advice(line) {
+            continue;
         }
         let incompatible = ["- Mod '", "- Replace mod '", "- Remove mod '"]
             .iter()
@@ -379,6 +437,46 @@ A detailed walkthrough of the error, its code path and all known details is as f
     fn code_a_mixin_added_to_the_game_leads_to_its_mod() {
         let report = "---- Minecraft Crash Report ----\nx: y\n\tat net.minecraft.class_1.handler$zza000$iris$onRender(class_1.java:1)\n\n";
         assert_eq!(jars().blame(report), ["iris"]);
+    }
+
+    #[test]
+    fn two_mods_that_clash_are_both_named() {
+        // Shortened from a real crash: Iris adds code to Sodium, and gets something from
+        // Create it can't use.
+        let report = "---- Minecraft Crash Report ----
+// Surprise! Haha. Well, this is awkward.
+
+Description: Render Frame
+
+java.lang.ClassCastException: class com.simibubi.create.Pass cannot be cast to class com.mojang.Pass (com.simibubi.create.Pass and com.mojang.Pass are in unnamed module of loader 'knot' @3d121db3)
+\tat knot//net.caffeinemc.sodium.render.Renderer.handler$emg000$iris$renderLayer(Renderer.java:1165)
+\tat knot//net.caffeinemc.sodium.render.Renderer.renderLayer(Renderer.java)
+\tat knot//net.minecraft.LevelRenderer.wrapOperation$cfk000$fabric-events-v1$wrap(LevelRenderer.java:5965)
+
+";
+        assert_eq!(jars().blame(report), ["iris", "create"]);
+    }
+
+    #[test]
+    fn only_mixin_names_are_read_as_mod_ids() {
+        assert_eq!(added_by("handler$zza000$iris$onRender"), Some("iris"));
+        assert_eq!(
+            added_by("mixinextras$bridge$wrapOperation$flm00f$iris$go$215"),
+            Some("iris")
+        );
+        assert_eq!(added_by("md5f1a2b$iris$lambda$go$0"), Some("iris"));
+        assert_eq!(added_by("lambda$create$0"), None);
+        assert_eq!(added_by("access$iris$tick"), None);
+        assert_eq!(added_by("tick"), None);
+    }
+
+    #[test]
+    fn a_recommendation_blames_no_one() {
+        let log = "[main/WARN]: Warnings were found!
+ - Mod 'Iris' (iris) 1.8 recommends version 2 or later of create, which is missing!
+\t - You should install version 2 or later of create for the optimal experience.
+ - Mod 'Iris' (iris) 1.8 conflicts with version 3 of mod 'Create' (create), but it's there: 3!";
+        assert!(jars().blame(log).is_empty());
     }
 
     #[test]

@@ -78,6 +78,11 @@ export function playersLine(server: PublicServer): string {
   return server.capacity ? `${number(server.players)} of ${number(server.capacity)} online` : `${number(server.players)} online`;
 }
 
+/** The same without the limit, for a card too narrow for both. */
+export function onlineLine(server: PublicServer): string {
+  return playersLine({ ...server, capacity: null });
+}
+
 /** The instance made for this server, if it still exists. */
 export function linkedInstance(library: LibraryEntry[], id: string): LibraryEntry | undefined {
   return library.find((entry) => entry.server?.project === id);

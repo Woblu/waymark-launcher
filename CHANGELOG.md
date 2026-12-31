@@ -17,6 +17,7 @@ Every release of Waymark Launcher, newest first. Versions with a hyphen, like 0.
 
 ### Changed
 - One thing at a time happens to an instance. Mods can't be switched, updated or removed while the game is running or starting, or during another change.
+- Updates stay on finished versions. A mod is only offered a beta if the version you have is a beta too.
 - When an update stops the game from starting, only the mods that broke it go back. The other updates stay, and the broken versions aren't offered again until a newer one is out.
 - If the game didn't start before the update either, the update stays and you're told so.
 - The Find a crash button is gone from the Mods tab, now that the crash window does the work.
@@ -39,11 +40,13 @@ Every release of Waymark Launcher, newest first. Versions with a hyphen, like 0.
 - Friends signed you out when the friends server had a problem or you were offline for a moment.
 - Closing one hosted server could cut friends off from another.
 - A crash could be explained with an old session's log.
+- After a crash, a mod that another one only recommends could be reported as missing.
 - Hardcore worlds from the newest Minecraft versions weren't shown as hardcore.
 - A switch stayed where you pressed it when the change behind it failed.
 - Saving an instance's settings twice could undo a change made somewhere else in between.
 - Copying or moving an instance to a group forgot what you typed if you switched to another window.
 - Pressing Play twice quickly showed an error.
+- In a small window, the player count in the server list ran under the buttons.
 - Pages for some mods and servers didn't open when they listed the same link or picture twice.
 
 ## 0.5.0 (24 November 2026)

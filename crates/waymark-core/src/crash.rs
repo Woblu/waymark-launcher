@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use serde::Serialize;
 
 use crate::Core;
-use crate::blame::{Jars, with_dependents};
+use crate::blame::{Jars, only_advice, with_dependents};
 use crate::error::{Error, Result};
 use crate::lock::{LockedMod, Lockfile};
 use crate::waymarks::WaymarkKind;
@@ -320,6 +320,9 @@ fn missing_mods(text: &str, out: &mut Vec<Finding>) {
 }
 
 fn missing_fabric_dependency(line: &str) -> Option<String> {
+    if only_advice(line) {
+        return None;
+    }
     let end = line.find(", which is missing")?;
     let needed = line[..end].rsplit(" of ").next()?.trim();
     let id = match (needed.rfind('('), needed.rfind(')')) {
@@ -582,6 +585,17 @@ mod tests {
             Fix::InstallMod {
                 id: "sodium".into()
             }
+        );
+    }
+
+    #[test]
+    fn a_mod_that_is_only_recommended_is_not_missing() {
+        // Copied from a real Fabric Loader 0.20.1 log.
+        let log = " - Mod 'Polytone' (polytone) 26.3-6.9.3 recommends version 26.3-1.14.1 or later of nautilus_studio, which is missing!";
+        assert!(
+            !analyze(log)
+                .iter()
+                .any(|finding| matches!(finding.fix, Fix::InstallMod { .. }))
         );
     }
 
