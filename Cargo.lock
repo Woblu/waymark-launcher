@@ -5175,7 +5175,7 @@ dependencies = [
 
 [[package]]
 name = "waymark-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde_json",
  "tokio",
@@ -5184,7 +5184,7 @@ dependencies = [
 
 [[package]]
 name = "waymark-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5220,7 +5220,7 @@ dependencies = [
 
 [[package]]
 name = "waymark-desktop"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "semver",
  "serde",

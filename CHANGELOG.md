@@ -2,7 +2,7 @@
 
 Every release of Waymark Launcher, newest first. Versions with a hyphen, like 0.5.0-beta.1, are betas that only reach players who turned on beta versions.
 
-## Unreleased
+## 0.6.0 (30 December 2026)
 
 ### Added
 - World backups. The Worlds tab lists every backup of an instance's worlds, including ones the game made, and puts one back with Restore. The world it replaces goes to Recently deleted.
