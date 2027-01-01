@@ -166,6 +166,10 @@
   }
 </script>
 
+{#snippet tryIt()}
+  <button class="btn" disabled={!!app.gettingTry || app.startingTry || app.trying?.running} title="Play it in a new creative world first" onclick={() => page && app.tryMod(page, instanceId)}>Try</button>
+{/snippet}
+
 <svelte:window {onkeydown} {onmouseup} />
 
 <div class="project">
@@ -201,6 +205,7 @@
         {:else if build}
           <p class="have">{build.version ? `Installed build ${build.version}` : 'Installed build'}</p>
         {:else if !targets.length}
+          {#if page.kind === 'mod'}{@render tryIt()}{/if}
           <p class="faint small">{app.library.length ? 'Create a modded instance to install this.' : 'Create an instance to install this.'}</p>
         {:else}
           <div class="target">
@@ -215,6 +220,7 @@
             {#if inInstance}
               <span class="have">Installed</span>
             {:else}
+              {#if page.kind === 'mod'}{@render tryIt()}{/if}
               <button class="btn primary" disabled={busy || !fit || (isDataPack && !world)} onclick={() => add()}><Download size={16} /> {busy ? 'Installing' : 'Install'}</button>
             {/if}
           </div>

@@ -2,6 +2,25 @@
 
 Every release of Waymark Launcher, newest first. Versions with a hyphen, like 0.5.0-beta.1, are betas that only reach players who turned on beta versions.
 
+## Unreleased
+
+### Added
+- Share an instance with friends and keep it up to date. The Share tab invites friends by name, or anyone with a code. They get the same mods and settings, including mods that aren't on a store. When you change something, look over the changes and send an update.
+- Playing an instance someone shares with you asks about their updates first and shows what changed. The mods you added and the files you edited stay.
+- Before a shared instance installs, you see what's in it and which files no store has scanned. You can install it in the sandbox, report it, or block whoever sent it.
+- A sandbox for mods, in Settings and in each instance's settings. The game runs without access to the rest of your files, and you choose whether it gets the internet, Downloads, Documents or other folders. It can be on for every instance, or only for ones with mods no store knows. On Windows it asks for permission once.
+- Try a mod with one click from its page. It opens in a throwaway instance with a new world, and you can keep it, add it to one of your instances or throw it away.
+- The time machine, a walk through Minecraft's versions from 2009 to today. Pick one and play it.
+- Each instance's landscape grows with it. Time played, how many mods it has and beating the ender dragon all show up in the picture, and you can save it as an image.
+- Change the game's own settings without starting it: video, sound, controls and more, for one instance or for all of them.
+- Edit screenshots. Crop, draw, add arrows and text, or cover something with pixels, then save a copy.
+- The downloads list shows speed and time left, lets you cancel, and keeps what finished.
+- Repair an instance from its menu. It checks every file and gets the broken ones again.
+- More search filters in Discover, including leaving a category out.
+
+### Fixed
+- The Friends page didn't load if a friend had just made an account and hadn't been online for a minute yet.
+
 ## 0.6.0 (30 December 2026)
 
 ### Added

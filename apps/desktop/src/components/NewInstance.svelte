@@ -28,6 +28,7 @@
   ];
   /** Fabric only reaches back to 1.14, and these projects carry it further. */
   const OLD_MINOR = 14;
+  const INVITE = /^[a-z0-9]{12}$/i;
 
   type ImportState = { status: 'importing' } | { status: 'done'; id: string } | { status: 'failed'; reason: string };
 
@@ -182,9 +183,26 @@
 
   async function importCode(event: SubmitEvent) {
     event.preventDefault();
+    const given = code.trim();
     close();
+    // A shared instance's code is twelve letters and numbers. The other kind is far longer.
+    if (INVITE.test(given.replace(/[\s-]/g, ''))) {
+      if (!app.friendAccount) {
+        app.go('friends');
+        app.toast('info', 'Sign in to use that code', 'Shared instances need a Waymark Launcher account.');
+        return;
+      }
+      try {
+        const shared = await api.shareUseCode(given);
+        await app.loadShared();
+        app.sharedOffer = shared;
+      } catch (error) {
+        app.fail(error, 'Could not use that code');
+      }
+      return;
+    }
     try {
-      const result = await api.installShare(code.trim());
+      const result = await api.installShare(given);
       await app.refresh();
       app.open(result.instance.id);
       if (result.failed.length) app.toast('info', `${result.failed.length} could not be installed`, result.failed.slice(0, 4).join(', '));
@@ -302,7 +320,7 @@
         <p class="muted intro">Looking for other launchers</p>
       {/if}
       <form class="paste" onsubmit={importCode}>
-        <input class="field mono" placeholder="Paste a share code" aria-label="Share code" bind:value={code} />
+        <input class="field mono" placeholder="Paste a share code or an invite code" aria-label="Share code" bind:value={code} />
         <button class="btn" disabled={!code.trim()}>Use code</button>
       </form>
       <div class="actions start">

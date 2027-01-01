@@ -26,6 +26,8 @@ pub struct LibraryEntry {
     pub running: bool,
     /// The store project this instance's modpack came from, as `source:id`.
     pub pack_project: Option<String>,
+    /// The shared instance it belongs to, and whether the player is its owner.
+    pub sharing: Option<crate::packs::hosted::SharedLink>,
     /// Whether LegacyFix is on, only for the releases that run with or without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legacy_fixes: Option<bool>,
@@ -81,6 +83,7 @@ impl Core {
                 last_waymark: trail.last().map(|w| w.at),
                 running: self.game_running(&instance.id),
                 pack_project: self.pack_project(&instance.id),
+                sharing: self.shared_link(&instance.id),
                 legacy_fixes: (instance.loader.kind == LoaderKind::Vanilla
                     && crate::old_versions::mojang_release(&instance.minecraft).is_some())
                 .then(|| instance.version_id != instance.minecraft),

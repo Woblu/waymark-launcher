@@ -13,6 +13,8 @@ use time::OffsetDateTime;
 use tokio::io::BufReader;
 use tokio::process::{Child, Command};
 
+use modrinth_sandbox::SandboxChild;
+
 use crate::Core;
 use crate::auth::Session;
 use crate::brand::{PRODUCT_NAME, VERSION};
@@ -259,6 +261,74 @@ pub(crate) struct Launch {
     pub args: Vec<String>,
     /// Where `APPDATA` has to point, for versions that would otherwise use the real one.
     pub appdata: Option<std::path::PathBuf>,
+    pub main_class: String,
+    pub natives: std::path::PathBuf,
+}
+
+/// A running game, shut in or not.
+enum Running {
+    Free(Box<Child>),
+    ShutIn(Box<SandboxChild>),
+}
+
+/// What the game writes, as it writes it.
+type Output = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
+
+impl Running {
+    fn pid(&self) -> u32 {
+        match self {
+            Running::Free(child) => child.id(),
+            Running::ShutIn(child) => child.id(),
+        }
+        .unwrap_or(0)
+    }
+
+    /// What it says, and what it complains about.
+    fn output(&mut self) -> [Option<Output>; 2] {
+        match self {
+            Running::Free(child) => [
+                child.stdout.take().map(|out| Box::new(out) as Output),
+                child.stderr.take().map(|out| Box::new(out) as Output),
+            ],
+            Running::ShutIn(child) => {
+                [child.stdout.take(), child.stderr.take()].map(|pipe| pipe.map(piped))
+            }
+        }
+    }
+
+    /// Waits for the end: whether it went well, and the exit code if there was one.
+    async fn wait(&mut self) -> Option<(bool, Option<i32>)> {
+        match self {
+            Running::Free(child) => {
+                let status = child.wait().await.ok()?;
+                Some((status.success(), status.code()))
+            }
+            Running::ShutIn(child) => {
+                let status = child.wait().await.ok()?;
+                Some((status.success(), status.code()))
+            }
+        }
+    }
+
+    async fn kill(&mut self) {
+        match self {
+            Running::Free(child) => {
+                let _ = child.kill().await;
+            }
+            Running::ShutIn(child) => {
+                let _ = child.kill().await;
+            }
+        }
+    }
+}
+
+/// The sandbox hands out the system's own pipes, which are read on a thread aside.
+fn piped(pipe: std::io::PipeReader) -> Output {
+    #[cfg(windows)]
+    let file = std::fs::File::from(std::os::windows::io::OwnedHandle::from(pipe));
+    #[cfg(unix)]
+    let file = std::fs::File::from(std::os::fd::OwnedFd::from(pipe));
+    Box::new(tokio::fs::File::from_std(file))
 }
 
 /// An instance taken with `Core::claim`. Dropping it lets go.
@@ -481,6 +551,13 @@ impl Core {
         }
         let _claim = self.claim(id)?;
         let instance = self.instance(id)?;
+        // A mod being tried opens in the world made for it.
+        let join = join.or_else(|| {
+            (instance.trying.is_some() && crate::worlds::supports_quick_play(&instance.minecraft))
+                .then(|| Join::World {
+                    folder: crate::try_mod::TRY_WORLD.into(),
+                })
+        });
         let task = Task::start(&self.events, format!("Launching {}", instance.name));
         let started = self
             .start_game(&instance, &session, join.as_ref(), &task)
@@ -598,6 +675,8 @@ impl Core {
             java,
             args,
             appdata,
+            main_class: prepared.meta.main_class.clone().unwrap_or_default(),
+            natives: prepared.natives.clone(),
         })
     }
 
@@ -608,11 +687,29 @@ impl Core {
         join: Option<&Join>,
         task: &Task,
     ) -> Result<()> {
+        let sandbox = self.sandbox_for(instance)?;
+        let wrapper = instance
+            .options
+            .wrapper
+            .as_deref()
+            .map(split_command)
+            .unwrap_or_default();
+        if sandbox.is_some() && !wrapper.is_empty() {
+            return Err(Error::Other(
+                "A wrapper command can't run the game in the sandbox. Remove it, or turn the sandbox off for this instance.".into(),
+            ));
+        }
+        let stand_in = (sandbox.is_some() && crate::sandbox::may_ask())
+            .then(|| crate::sandbox::stand_in(session))
+            .transpose()?;
+        let session = stand_in.as_ref().map_or(session, |other| &other.session);
+        let launch = self.prepare_launch(instance, session, join, task).await?;
         let Launch {
             java,
             args,
             appdata,
-        } = self.prepare_launch(instance, session, join, task).await?;
+            ..
+        } = &launch;
 
         // Before the waymark, so it records exactly what the game starts with.
         if let Err(error) = self.share_settings_in(instance) {
@@ -634,7 +731,7 @@ impl Core {
             tracing::warn!(%error, "could not check whether worlds need backing up");
         }
 
-        let hooks = hook_environment(&self.paths, instance, &java);
+        let hooks = hook_environment(&self.paths, instance, java);
 
         if let Some(script) = instance
             .options
@@ -656,26 +753,41 @@ impl Core {
             }
         }
 
+        if let Some(settings) = &sandbox {
+            task.progress(0, 1, "Setting up the sandbox");
+            let env = instance
+                .options
+                .env
+                .iter()
+                .cloned()
+                .chain(
+                    hooks
+                        .iter()
+                        .map(|(key, value)| (key.to_string(), value.clone())),
+                )
+                .collect();
+            let child = self
+                .start_shut_in(instance, &launch, settings, stand_in, env)
+                .await?;
+            self.show_playing(instance, join);
+            self.watch(instance.clone(), Running::ShutIn(Box::new(child)), hooks);
+            return Ok(());
+        }
+
         // A wrapper like mangohud runs the game for us, so it goes first.
-        let wrapper = instance
-            .options
-            .wrapper
-            .as_deref()
-            .map(split_command)
-            .unwrap_or_default();
         let mut command = match wrapper.split_first() {
             Some((program, rest)) => {
                 let mut command = Command::new(program);
-                command.args(rest).arg(&java);
+                command.args(rest).arg(java);
                 command
             }
-            None => Command::new(&java),
+            None => Command::new(java),
         };
-        if let Some(folder) = &appdata {
+        if let Some(folder) = appdata {
             command.env("APPDATA", folder);
         }
         command
-            .args(&args)
+            .args(args)
             .envs(instance.options.env.iter().map(|(key, value)| (key, value)))
             .envs(hooks.clone())
             .current_dir(self.paths.game(&instance.id))
@@ -685,13 +797,13 @@ impl Core {
         crate::loaders::hide_console(&mut command);
         let child = command.spawn()?;
         self.show_playing(instance, join);
-        self.watch(instance.clone(), child, hooks);
+        self.watch(instance.clone(), Running::Free(Box::new(child)), hooks);
         Ok(())
     }
 
     /// Follows a running game until it exits, then records the session and
     /// explains the crash if there was one.
-    fn watch(&self, instance: Instance, mut child: Child, hooks: [(&'static str, String); 6]) {
+    fn watch(&self, instance: Instance, mut game: Running, hooks: [(&'static str, String); 6]) {
         let id = instance.id.clone();
         let events = self.events.clone();
         let core = self.clone();
@@ -702,13 +814,10 @@ impl Core {
             .insert(id.clone(), stop.clone());
         events(Event::GameStarted {
             instance: id.clone(),
-            pid: child.id().unwrap_or(0),
+            pid: game.pid(),
         });
 
-        for (stream, error) in [
-            (child.stdout.take().map(boxed), false),
-            (child.stderr.take().map(boxed), true),
-        ] {
+        for (stream, error) in game.output().into_iter().zip([false, true]) {
             let Some(stream) = stream else { continue };
             let (events, id) = (events.clone(), id.clone());
             tokio::spawn(async move {
@@ -731,9 +840,9 @@ impl Core {
             let began = Instant::now();
             let began_at = SystemTime::now();
             let status = tokio::select! {
-                status = child.wait() => status.ok(),
+                status = game.wait() => status,
                 () = stop.notified() => {
-                    let _ = child.kill().await;
+                    game.kill().await;
                     None
                 }
             };
@@ -744,8 +853,8 @@ impl Core {
             }
 
             let played_secs = began.elapsed().as_secs();
-            let code = status.and_then(|s| s.code());
-            let crashed = status.is_some_and(|s| !s.success());
+            let code = status.and_then(|(_, code)| code);
+            let crashed = status.is_some_and(|(fine, _)| !fine);
             let crash = if crashed {
                 // It reads through every mod, which would hold up everything else.
                 let (core, id) = (core.clone(), id.clone());
@@ -773,6 +882,8 @@ impl Core {
                 latest.playtime_secs += played_secs;
                 let _ = core.save_instance(&latest);
             }
+            let (looking, played) = (core.clone(), id.clone());
+            let _ = tokio::task::spawn_blocking(move || looking.notice_dragon(&played)).await;
             events(Event::GameExited {
                 instance: id,
                 code,
@@ -781,12 +892,6 @@ impl Core {
             });
         });
     }
-}
-
-fn boxed<R: tokio::io::AsyncRead + Send + Unpin + 'static>(
-    stream: R,
-) -> Box<dyn tokio::io::AsyncRead + Send + Unpin> {
-    Box::new(stream)
 }
 
 #[cfg(test)]
@@ -806,6 +911,7 @@ mod tests {
             created_at: OffsetDateTime::UNIX_EPOCH,
             last_played: None,
             playtime_secs: 0,
+            beat_dragon: false,
             memory_mb: None,
             jvm_args: vec!["-Dcustom=1".into()],
             java_path: None,
@@ -816,6 +922,7 @@ mod tests {
             keeps_own_settings: false,
             server: None,
             imported_from: None,
+            trying: None,
             options: LaunchOptions::default(),
         };
         let prepared = Prepared {

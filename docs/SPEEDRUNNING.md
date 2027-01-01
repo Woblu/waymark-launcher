@@ -49,7 +49,7 @@ The game's process also gets the environment variables `INST_ID`, `INST_NAME`, `
 
 Mojang's version files from 1.13 on fill `-Dminecraft.launcher.brand` with `${launcher_name}`. Waymark Launcher sets it to `Waymark Launcher`, so the game and mods can tell which launcher started them.
 
-Waymark Launcher doesn't add a Java agent (A.8.19) or attach a debugger, and doesn't patch, replace or add a library the version file doesn't name (A.8.17). It doesn't touch LWJGL 3 or GLFW (A.8.4). The exceptions follow.
+Waymark Launcher doesn't add a Java agent (A.8.19) or attach a debugger, and doesn't patch, replace or add a library the version file doesn't name (A.8.17). It doesn't touch LWJGL 3 or GLFW (A.8.4). The exceptions follow, along with the sandbox, which is off unless the player turns it on.
 
 ## Exceptions
 
@@ -79,6 +79,17 @@ The speedrunning community uses Ornithe gen 1 for 1.0 to 1.2.5. Waymark Launcher
 - Forge before 1.6 also gets the three flags listed above. The first stops it from looking for its folder in the player's real `.minecraft`, and the other two stop it from refusing a game jar that has been changed, which a jar mod always does.
 
 None of this happens outside Forge instances.
+
+### The sandbox
+
+The sandbox keeps mods away from the rest of the computer. It's off unless the player turns it on in Settings or in an instance's settings, under **Sandbox**. When an instance plays in it:
+
+- The game runs inside the system's own sandbox: an AppContainer on Windows, Seatbelt on macOS, and Bubblewrap on Linux.
+- A Java agent from [Modrinth's sandbox library](../crates/modrinth-sandbox) is added to the command line. Rule A.8.19 doesn't allow Java agents, so runs made in the sandbox can't be submitted.
+- The game gets a stand-in for the access token. When it joins a server, Waymark Launcher sends the real one to Mojang for it.
+- The folders for natives and temporary files, and the player's home folder, point inside the sandbox.
+
+The code is in [`sandbox.rs`](../crates/waymark-core/src/sandbox.rs).
 
 ## Launches the player didn't start
 

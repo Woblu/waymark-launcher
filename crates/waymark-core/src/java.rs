@@ -11,7 +11,9 @@ use sha1::{Digest, Sha1};
 use crate::Core;
 use crate::error::{Error, Result};
 use crate::event::Task;
+use crate::install::java_for;
 use crate::install::safe_relative;
+use crate::mojang::VersionMeta;
 use crate::net::{Expected, Fetch};
 
 const RUNTIME_INDEX_URL: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
@@ -91,6 +93,20 @@ impl Core {
             return Ok(binary);
         }
 
+        let plan = self.plan_java(component, task).await?;
+        for folder in &plan.folders {
+            tokio::fs::create_dir_all(folder).await?;
+        }
+        self.net
+            .fetch_all(plan.fetches, task, "Downloading Java")
+            .await?;
+        finish_runtime(&plan.executables, &plan.links)?;
+        tokio::fs::write(home.join(INSTALLED_MARKER), b"").await?;
+        Ok(binary)
+    }
+
+    async fn plan_java(&self, component: &str, task: &Task) -> Result<Plan> {
+        let home = self.paths.java().join(component);
         task.progress(0, 1, &format!("Finding Java ({component})"));
         let cache = self.paths.cache().join("java-runtimes.json");
         let index: RuntimeIndex = self
@@ -118,18 +134,18 @@ impl Core {
             .bytes()
             .await?;
         let manifest = read_manifest(&bytes, &listing.manifest.sha1)?;
-        let plan = plan(&home, &manifest)?;
-        for folder in &plan.folders {
-            tokio::fs::create_dir_all(folder).await?;
-        }
-        self.net
-            .fetch_all(plan.fetches, |done, total| {
-                task.progress(done, total, "Downloading Java")
-            })
-            .await?;
-        finish_runtime(&plan.executables, &plan.links)?;
-        tokio::fs::write(home.join(INSTALLED_MARKER), b"").await?;
-        Ok(binary)
+        plan(&home, &manifest)
+    }
+
+    /// The files of the Java a version runs on.
+    pub(crate) async fn java_files(&self, meta: &VersionMeta, task: &Task) -> Result<Vec<Fetch>> {
+        Ok(self.plan_java(java_for(meta), task).await?.fetches)
+    }
+
+    /// Has a version's Java looked over again the next time it's needed.
+    pub(crate) async fn java_needs_work(&self, meta: &VersionMeta) -> Result<()> {
+        let home = self.paths.java().join(java_for(meta));
+        crate::content::remove_if_there(&home.join(INSTALLED_MARKER))
     }
 }
 

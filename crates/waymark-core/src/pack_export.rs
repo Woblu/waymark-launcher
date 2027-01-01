@@ -176,7 +176,7 @@ fn write_pack(
 }
 
 /// The settings and config files every pack carries.
-fn config_overrides(game: &Path) -> Result<Vec<(String, PathBuf)>> {
+pub(crate) fn config_overrides(game: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut files = Vec::new();
     for folder in OVERRIDE_FOLDERS {
         let root = game.join(folder);
@@ -206,7 +206,7 @@ fn config_overrides(game: &Path) -> Result<Vec<(String, PathBuf)>> {
 
 /// Everything switched on that belongs in a pack, as a path inside the game
 /// folder. Data packs live in worlds, which packs don't carry.
-fn pack_entries(lock: &Lockfile) -> Vec<(ContentKind, String, &LockedMod)> {
+pub(crate) fn pack_entries(lock: &Lockfile) -> Vec<(ContentKind, String, &LockedMod)> {
     SHELVES
         .into_iter()
         .filter(|kind| *kind != ContentKind::DataPack)
@@ -279,7 +279,9 @@ fn mod_list_text(lock: &Lockfile, format: ListFormat) -> String {
 
 /// Every file's hash as Modrinth knows it, worked out for the ones that came from
 /// somewhere else, because many of those are on Modrinth as well.
-async fn remote_hashes(files: Vec<(Option<String>, PathBuf)>) -> Result<Vec<Option<String>>> {
+pub(crate) async fn remote_hashes(
+    files: Vec<(Option<String>, PathBuf)>,
+) -> Result<Vec<Option<String>>> {
     tokio::task::spawn_blocking(move || {
         let missing: Vec<PathBuf> = files
             .iter()

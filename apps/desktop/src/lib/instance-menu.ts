@@ -42,7 +42,9 @@ export function instanceMenu(entry: LibraryEntry): MenuItem[] {
     { label: 'Change icon', run: () => chooseIcon(entry) },
   ];
   if (entry.icon === 'custom') items.push({ label: 'Remove icon', run: () => changeIcon(entry, null) });
+  items.push({ label: 'Landscape', run: () => (app.instanceDialog = { kind: 'landscape', id: entry.id }) });
   items.push({ label: 'Add a desktop shortcut', run: () => makeShortcut(entry) });
+  if (!entry.running) items.push({ label: 'Repair', run: () => void app.repair(entry.id) });
   items.push({ label: 'Settings', run: () => app.open(entry.id, 'settings') });
   return items;
 }

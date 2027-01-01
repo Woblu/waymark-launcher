@@ -2,20 +2,26 @@
 //! small hosted database, with no email address. It has nothing to do with the
 //! Minecraft sign-in in `auth.rs`, and nothing from that is ever sent here.
 //!
-//! The server only offers named functions that act as the signed-in player, so
-//! `supabase/migrations` is the place to look for what a player can do.
+//! The server only offers named functions that act as the signed-in player, and a
+//! folder of files for shared instances, so `supabase/migrations` is the place to
+//! look for what a player can do.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 
 use crate::Core;
 use crate::brand::{FRIENDS_KEY, FRIENDS_URL, KEYCHAIN_SERVICE};
 use crate::error::{Error, Result};
 use crate::share::SharedResult;
+
+/// Where the files of shared instances are.
+const BUCKET: &str = "shared";
 
 /// Tokens are renewed this long before they run out.
 const TOKEN_MARGIN: Duration = Duration::from_secs(60);
@@ -81,12 +87,18 @@ impl ServerError {
 pub struct Friend {
     pub id: String,
     pub username: String,
+    #[serde(deserialize_with = "known_online")]
     pub online: bool,
     pub last_seen: Option<String>,
     pub playing: Option<String>,
     /// A server they've opened to their friends.
     #[serde(default)]
     pub hosting: Option<FriendHost>,
+}
+
+/// The server has no answer for a new account that hasn't been around yet.
+fn known_online<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<bool, D::Error> {
+    Ok(Option::<bool>::deserialize(from)?.unwrap_or_default())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -126,6 +138,74 @@ pub struct FriendOverview {
     pub shares: Vec<SharedByFriend>,
 }
 
+/// A shared instance's current file.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct SharedFile {
+    pub file: String,
+    pub sha256: String,
+    pub revision: u32,
+    pub owner: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SharedMember {
+    pub id: String,
+    pub username: String,
+    /// False until they accept.
+    pub joined: bool,
+}
+
+/// One the player shares.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedShare {
+    pub id: String,
+    pub name: String,
+    pub revision: u32,
+    pub updated_at: String,
+    pub members: Vec<SharedMember>,
+}
+
+/// One that's shared with the player.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinedShare {
+    pub id: String,
+    pub name: String,
+    pub owner: String,
+    pub owner_id: String,
+    pub minecraft: String,
+    pub loader: String,
+    pub revision: u32,
+    pub updated_at: String,
+    /// False while it's only an invitation.
+    pub accepted: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SharedOverview {
+    pub owned: Vec<OwnedShare>,
+    pub joined: Vec<JoinedShare>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteCode {
+    pub code: String,
+    pub expires_at: String,
+}
+
+/// The friends server. A development build can be pointed at one on this computer.
+fn server() -> String {
+    if cfg!(debug_assertions)
+        && let Ok(local) = std::env::var("WAYMARK_FRIENDS_URL")
+        && local.starts_with("http://127.0.0.1:")
+    {
+        return local;
+    }
+    FRIENDS_URL.to_string()
+}
+
 pub const fn friends_available() -> bool {
     !FRIENDS_URL.is_empty()
 }
@@ -153,6 +233,13 @@ fn explain(code: &str) -> String {
         "too_many_signups" => "Too many accounts were made from here. Try again in an hour",
         "username_taken" => "That username is taken",
         "bad_username" => "Usernames are 3 to 16 letters, numbers or underscores",
+        "no_access" => "This isn't shared with you any more",
+        "too_many_shared" => "You can share up to 10 instances. Stop sharing one first",
+        "too_many_uploads" => "You've sent too many versions today. Try again tomorrow",
+        "too_much_shared" => "Your shared instances take up too much space. Stop sharing one first",
+        "shared_full" => "That shared instance is full. It can have 50 players",
+        "too_many_tries" => "Too many codes tried. Try again in an hour",
+        "too_many_reports" => "You've sent too many reports today",
         "bad_password" => "Passwords need at least 8 characters",
         _ => UNAVAILABLE,
     }
@@ -185,7 +272,7 @@ impl Core {
         Ok(self
             .net
             .client()
-            .post(format!("{FRIENDS_URL}/auth/v1/token"))
+            .post(format!("{}/auth/v1/token", server()))
             .query(&[("grant_type", grant)])
             .header("apikey", FRIENDS_KEY)
             .json(&body)
@@ -232,7 +319,7 @@ impl Core {
         let response = self
             .net
             .client()
-            .post(format!("{FRIENDS_URL}/rest/v1/rpc/{function}"))
+            .post(format!("{}/rest/v1/rpc/{function}", server()))
             .header("apikey", FRIENDS_KEY)
             .bearer_auth(login.access)
             .json(&arguments)
@@ -291,7 +378,7 @@ impl Core {
         let response = self
             .net
             .client()
-            .post(format!("{FRIENDS_URL}/functions/v1/create-account"))
+            .post(format!("{}/functions/v1/create-account", server()))
             .header("apikey", FRIENDS_KEY)
             .bearer_auth(FRIENDS_KEY)
             .json(&json!({ "username": username, "password": password }))
@@ -311,7 +398,7 @@ impl Core {
             let _ = self
                 .net
                 .client()
-                .post(format!("{FRIENDS_URL}/auth/v1/logout"))
+                .post(format!("{}/auth/v1/logout", server()))
                 .header("apikey", FRIENDS_KEY)
                 .bearer_auth(login.access)
                 .send()
@@ -324,6 +411,13 @@ impl Core {
 
     /// Removes the account, its friends and anything sent to it, for good.
     pub async fn friend_delete_account(&self) -> Result<()> {
+        // Files don't go with the account, so what it shares is taken down first. A
+        // server without shared instances has none.
+        if let Ok(shared) = self.shared_overview().await {
+            for owned in shared.owned {
+                self.stop_sharing(&owned.id).await?;
+            }
+        }
         self.call_value("delete_account", json!({})).await?;
         let _ = self.friends_keychain()?.delete_credential();
         *self.login.lock().await = None;
@@ -465,6 +559,182 @@ impl Core {
         Ok(result)
     }
 
+    /// The instances the player shares, and the ones shared with them.
+    pub async fn shared_overview(&self) -> Result<SharedOverview> {
+        self.call("shared_overview", json!({})).await
+    }
+
+    pub(crate) async fn shared_file(&self, shared: &str) -> Result<SharedFile> {
+        self.call("shared_file", json!({ "shared": shared })).await
+    }
+
+    pub(crate) async fn share_start(&self, name: &str) -> Result<String> {
+        self.call("share_start", json!({ "title": name })).await
+    }
+
+    pub(crate) async fn share_stop(&self, shared: &str) -> Result<()> {
+        self.call_value("share_stop", json!({ "shared": shared }))
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn share_accept(&self, shared: &str) -> Result<()> {
+        self.call_value("share_accept", json!({ "shared": shared }))
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn share_leave(&self, shared: &str) -> Result<()> {
+        self.call_value("share_leave", json!({ "shared": shared }))
+            .await
+            .map(drop)
+    }
+
+    pub async fn share_invite(&self, shared: &str, friend: &str) -> Result<()> {
+        self.call_value(
+            "share_invite",
+            json!({ "shared": shared, "friend": friend }),
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn share_remove(&self, shared: &str, member: &str) -> Result<()> {
+        self.call_value(
+            "share_remove",
+            json!({ "shared": shared, "member": member }),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// A code that lets anyone who has it ask to join, in place of the last one.
+    pub async fn share_make_code(&self, shared: &str, days: u32, uses: u32) -> Result<InviteCode> {
+        self.call(
+            "share_make_code",
+            json!({ "shared": shared, "days": days, "uses": uses }),
+        )
+        .await
+    }
+
+    /// The shared instance a code is for, now open to this player.
+    pub async fn share_use_code(&self, code: &str) -> Result<String> {
+        let code: String = code
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        let shared: Option<String> = self
+            .call("share_use_code", json!({ "given": code }))
+            .await?;
+        shared.ok_or_else(|| {
+            Error::Other(
+                "That code doesn't work. It may have run out, so ask for a new one.".into(),
+            )
+        })
+    }
+
+    pub async fn share_report(&self, shared: &str, why: &str) -> Result<()> {
+        self.call_value("share_report", json!({ "shared": shared, "why": why }))
+            .await
+            .map(drop)
+    }
+
+    async fn stored(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder> {
+        let login = self
+            .login()
+            .await?
+            .ok_or_else(|| Error::Auth("Sign in to your Waymark Launcher account first".into()))?;
+        // The server makes these up from ids, and they go straight into an address.
+        if !path
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || b == b'-' || b == b'/')
+        {
+            return Err(Error::Other(UNAVAILABLE.to_string()));
+        }
+        let place = if method == reqwest::Method::GET {
+            "object/authenticated"
+        } else {
+            "object"
+        };
+        Ok(self
+            .net
+            .client()
+            .request(
+                method,
+                format!("{}/storage/v1/{place}/{BUCKET}/{path}", server()),
+            )
+            .header("apikey", FRIENDS_KEY)
+            .bearer_auth(login.access))
+    }
+
+    /// Uploads a version and makes it the current one.
+    pub(crate) async fn upload_shared(
+        &self,
+        shared: &str,
+        sha256: &str,
+        file: &Path,
+        (name, minecraft, loader): (&str, &str, &str),
+    ) -> Result<u32> {
+        self.clear_shared_leftovers().await;
+        let path: String = self
+            .call("share_upload", json!({ "shared": shared, "hash": sha256 }))
+            .await?;
+        let size = tokio::fs::metadata(file).await?.len();
+        let response = self
+            .stored(reqwest::Method::POST, &path)
+            .await?
+            .header(reqwest::header::CONTENT_TYPE, "application/zip")
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(tokio::fs::File::open(file).await?)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            tracing::warn!(status = %response.status(), "a shared instance didn't upload");
+            return Err(Error::Other(UNAVAILABLE.to_string()));
+        }
+        self.call(
+            "share_publish",
+            json!({ "path": path, "title": name, "game": minecraft, "with_loader": loader }),
+        )
+        .await
+    }
+
+    pub(crate) async fn download_shared(&self, path: &str, target: &Path, most: u64) -> Result<()> {
+        let mut response = self
+            .stored(reqwest::Method::GET, path)
+            .await?
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(Error::Other(explain("no_access")));
+        }
+        let mut file = tokio::fs::File::create(target).await?;
+        let mut left = most;
+        while let Some(chunk) = response.chunk().await? {
+            left = left
+                .checked_sub(chunk.len() as u64)
+                .ok_or_else(|| Error::Other("That shared instance is too big.".into()))?;
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        Ok(())
+    }
+
+    /// Takes down versions nobody can reach any more. Any that stay are tried again
+    /// the next time something is sent.
+    pub(crate) async fn clear_shared_leftovers(&self) {
+        let paths: Vec<String> = match self.call("share_leftovers", json!({})).await {
+            Ok(paths) => paths,
+            Err(_) => return,
+        };
+        for path in paths {
+            if let Ok(request) = self.stored(reqwest::Method::DELETE, &path).await {
+                let _ = request.send().await;
+            }
+        }
+    }
+
     pub async fn friend_drop_share(&self, share: &str) -> Result<()> {
         self.call_value("drop_share", json!({ "share": share }))
             .await
@@ -509,7 +779,8 @@ mod tests {
         let overview: FriendOverview = serde_json::from_value(json!({
             "username": "Steve",
             "showStatus": true,
-            "friends": [{ "id": "1", "username": "Alex", "online": true, "lastSeen": null, "playing": "Vanilla" }],
+            "friends": [{ "id": "1", "username": "Alex", "online": true, "lastSeen": null, "playing": "Vanilla" },
+                { "id": "4", "username": "New", "online": null, "lastSeen": null, "playing": null }],
             "incoming": [{ "id": "2", "username": "Sam" }],
             "outgoing": [],
             "blocked": [],
@@ -518,5 +789,6 @@ mod tests {
         .unwrap();
         assert_eq!(overview.friends[0].playing.as_deref(), Some("Vanilla"));
         assert_eq!(overview.shares[0].from, "Alex");
+        assert!(overview.friends[0].online && !overview.friends[1].online);
     }
 }

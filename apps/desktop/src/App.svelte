@@ -4,6 +4,7 @@
   import { app, showWindow } from './lib/state.svelte';
   import { useTheme } from './lib/theme';
   import PlayBar from './components/PlayBar.svelte';
+  import TryBar from './components/TryBar.svelte';
   import TitleBar from './components/TitleBar.svelte';
   import Toasts from './components/Toasts.svelte';
   import NewInstance from './components/NewInstance.svelte';
@@ -16,11 +17,14 @@
   import Library from './pages/Library.svelte';
   import Discover from './pages/Discover.svelte';
   import Servers from './pages/Servers.svelte';
+  import SharedInstall from './components/SharedInstall.svelte';
+  import SharedUpdate from './components/SharedUpdate.svelte';
   import Friends from './pages/Friends.svelte';
   import Project from './pages/Project.svelte';
   import Screenshots from './pages/Screenshots.svelte';
   import Settings from './pages/Settings.svelte';
   import Skins from './pages/Skins.svelte';
+  import TimeMachine from './pages/TimeMachine.svelte';
 
   onMount(async () => {
     await app.start();
@@ -44,6 +48,8 @@
         <Skins />
       {:else if app.view === 'screenshots'}
         <Screenshots />
+      {:else if app.view === 'timemachine'}
+        <TimeMachine />
       {:else if app.view === 'friends'}
         <Friends />
       {:else}
@@ -54,6 +60,7 @@
       {#key app.project}<Project target={app.project} />{/key}
     {/if}
   </main>
+  <TryBar />
   <PlayBar />
   <Toasts />
   {#if app.dialog === 'new' || app.dialog === 'presets' || app.dialog === 'import' || app.dialog === 'import-all'}<NewInstance start={app.dialog === 'import-all' ? 'import' : app.dialog} importEverything={app.dialog === 'import-all'} />{/if}
@@ -61,6 +68,8 @@
   {#if app.instanceDialog}{#key app.instanceDialog}<InstanceDialogs dialog={app.instanceDialog} />{/key}{/if}
   {#if app.crash}<CrashSheet />{/if}
   {#if app.unverified}<UnverifiedFiles />{/if}
+  {#if app.sharedOffer}{#key app.sharedOffer}<SharedInstall offer={app.sharedOffer} />{/key}{/if}
+  {#if app.sharedUpdate}{#key app.sharedUpdate}<SharedUpdate update={app.sharedUpdate} />{/key}{/if}
   <ContextMenu />
   <Dropdowns />
   {#if app.dragging}

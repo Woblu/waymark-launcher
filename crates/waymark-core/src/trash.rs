@@ -153,6 +153,7 @@ impl Core {
     pub fn tidy(&self) -> Result<()> {
         self.store.seal_all();
         self.end_old_searches();
+        self.notice_dragons();
         #[cfg(windows)]
         self.clear_trials();
         self.purge_trash()

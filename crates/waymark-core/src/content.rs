@@ -31,6 +31,8 @@ pub enum ContentSource {
     AtLauncher,
     /// The Technic Platform, which only has modpacks as well.
     Technic,
+    /// Another player's shared instance. It's never searched, only updated from.
+    Shared,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,21 +56,43 @@ pub enum Sort {
     Updated,
 }
 
+/// Which side has to have a mod for it to work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunsOn {
+    /// The player's game, whatever the server has.
+    Client,
+    /// The server, whatever players have.
+    Server,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchQuery {
     #[serde(default)]
     pub text: String,
     pub kind: ContentKind,
+    /// Any of these versions of the game. None means every one.
     #[serde(default)]
-    pub minecraft: Option<String>,
+    pub versions: Vec<String>,
+    /// Any of these loaders. None means every one.
     #[serde(default)]
-    pub loader: Option<crate::lock::LoaderKind>,
+    pub loaders: Vec<crate::lock::LoaderKind>,
     #[serde(default)]
     pub sort: Sort,
     /// Every one of these must match. They're ids from `search_categories`.
     #[serde(default)]
     pub categories: Vec<String>,
+    /// None of these may match. This and the rest only work on Modrinth.
+    #[serde(default)]
+    pub excluded: Vec<String>,
+    #[serde(default)]
+    pub side: Option<RunsOn>,
+    #[serde(default)]
+    pub open_source: bool,
+    /// Projects to leave out, by id, like ones that are already installed.
+    #[serde(default)]
+    pub hidden: Vec<String>,
     #[serde(default)]
     pub offset: u32,
     #[serde(default = "page_size")]
@@ -77,6 +101,31 @@ pub struct SearchQuery {
 
 fn page_size() -> u32 {
     24
+}
+
+impl SearchQuery {
+    /// A plain search for some words, with nothing narrowed down.
+    pub fn new(kind: ContentKind, text: impl Into<String>, limit: u32) -> Self {
+        SearchQuery {
+            text: text.into(),
+            kind,
+            versions: Vec::new(),
+            loaders: Vec::new(),
+            sort: Sort::default(),
+            categories: Vec::new(),
+            excluded: Vec::new(),
+            side: None,
+            open_source: false,
+            hidden: Vec::new(),
+            offset: 0,
+            limit,
+        }
+    }
+
+    /// Whether a version of the game is one that was asked for.
+    pub(crate) fn wants_version(&self, minecraft: &str) -> bool {
+        self.versions.is_empty() || self.versions.iter().any(|wanted| wanted == minecraft)
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -262,6 +311,7 @@ impl Core {
             ContentSource::Ftb => crate::ftb::search(&self.net, query).await,
             ContentSource::AtLauncher => self.atl_search(query).await,
             ContentSource::Technic => crate::technic::search(&self.net, query).await,
+            ContentSource::Shared => Err(Error::NotFound("anything to search there".into())),
         }
     }
 
@@ -273,9 +323,10 @@ impl Core {
         match source {
             ContentSource::Modrinth => modrinth::categories(&self.net, kind).await,
             ContentSource::CurseForge => curseforge::categories(&self.net, kind).await,
-            ContentSource::Ftb | ContentSource::AtLauncher | ContentSource::Technic => {
-                Ok(Vec::new())
-            }
+            ContentSource::Ftb
+            | ContentSource::AtLauncher
+            | ContentSource::Technic
+            | ContentSource::Shared => Ok(Vec::new()),
         }
     }
 
@@ -396,7 +447,10 @@ impl Core {
                 self.plan_curseforge(instance, &already, project, kind, version)
                     .await?
             }
-            ContentSource::Ftb | ContentSource::AtLauncher | ContentSource::Technic => {
+            ContentSource::Ftb
+            | ContentSource::AtLauncher
+            | ContentSource::Technic
+            | ContentSource::Shared => {
                 return Err(Error::Other("this store only has modpacks".into()));
             }
         };
@@ -427,9 +481,7 @@ impl Core {
     ) -> Result<()> {
         let staged = self.staging_dir();
         self.net
-            .fetch_all(downloads(planned, &staged)?, |done, total| {
-                task.progress(done, total, "Downloading")
-            })
+            .fetch_all(downloads(planned, &staged)?, task, "Downloading")
             .await?;
         self.place_planned(instance, &mut lock, planned, &staged, world)?;
         lock.save(&self.paths.instance(&instance.id))
@@ -1202,9 +1254,7 @@ impl Core {
             });
         }
         self.net
-            .fetch_all(fetches, |done, total| {
-                task.progress(done, total, "Downloading updates")
-            })
+            .fetch_all(fetches, task, "Downloading updates")
             .await?;
 
         // Anything the player changed by hand gets its own waymark, so undoing the

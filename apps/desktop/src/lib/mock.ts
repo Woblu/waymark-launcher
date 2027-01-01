@@ -1,6 +1,6 @@
 // Sample data for working on the UI in a plain browser. Never used in the app.
 
-import type { ContentHit, LibraryEntry, LockedMod, Waymark } from './api';
+import type { ContentHit, LibraryEntry, LockedMod, Trying, Waymark } from './api';
 import type { app as App } from './state.svelte';
 
 const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3600e3).toISOString();
@@ -22,8 +22,15 @@ function instance(id: string, name: string, minecraft: string, kind: LibraryEntr
   };
 }
 
+const GAME_VERSIONS = [
+  ['26.3', '2026-09-15', 'release'], ['26.2', '2026-06-16', 'release'], ['26.1.2', '2026-04-09', 'release'], ['1.21.11', '2025-12-09', 'release'], ['1.21.8', '2025-07-17', 'release'],
+  ['1.21.4', '2024-12-03', 'release'], ['1.21.1', '2024-08-08', 'release'], ['1.20.1', '2023-06-12', 'release'], ['1.12.2', '2017-09-18', 'release'],
+  ['1.1', '2012-01-11', 'release'], ['1.0', '2011-11-17', 'release'], ['b1.8.1', '2011-09-15', 'beta'], ['b1.7.3', '2011-07-08', 'beta'], ['b1.7', '2011-06-30', 'beta'], ['b1.6.6', '2011-05-31', 'beta'], ['b1.5_01', '2011-04-20', 'beta'], ['b1.3_01', '2011-02-23', 'beta'],
+  ['a1.2.6', '2010-12-02', 'alpha'], ['inf-20100630-1835', '2010-06-30', 'infdev'], ['c0.30_01c', '2009-12-21', 'classic'], ['c0.0.11a', '2009-05-16', 'classic'], ['rd-132211', '2009-05-13', 'preclassic'],
+];
+
 const LIBRARY: LibraryEntry[] = [
-  instance('emberfall', 'Emberfall', '1.21.4', 'fabric', 214, 38, 3),
+  { ...instance('emberfall', 'Emberfall', '1.21.4', 'fabric', 214, 38, 3), beatDragon: true },
   instance('deep-industry', 'Deep Industry', '1.21.1', 'neoforge', 312, 121, 26),
   instance('hollow-earth', 'Hollow Earth', '1.20.1', 'forge', 188, 64, 74),
   instance('quiet-skies', 'Quiet Skies', '1.21.4', 'fabric', 42, 12, 120),
@@ -212,6 +219,20 @@ export function applyPreview(app: typeof App) {
     app.friendAccount = 'Wayfarer';
     app.go('friends');
   }
+  // `#share-tab` is an owner's, `#share-member` a friend's, `#share-first` a new one's.
+  if (['share-tab', 'share-first', 'share-member', 'share-offer', 'share-update'].includes(hash)) {
+    app.friendsAvailable = true;
+    app.friendAccount = 'Wayfarer';
+    void app.loadFriends();
+    // On the sample itself, since the page reads the library again.
+    const entry = LIBRARY.find((one) => one.id === 'emberfall')!;
+    if (hash === 'share-tab') entry.sharing = { id: 's1', role: 'owner', account: 'Wayfarer' };
+    else if (hash !== 'share-first') entry.sharing = { id: 's2', role: 'member', account: null };
+    void app.refresh();
+    app.open('emberfall', 'share');
+    if (hash === 'share-offer') app.sharedOffer = 's2';
+    if (hash === 'share-update') app.sharedUpdate = { instance: 'emberfall', play: true };
+  }
   if (hash === 'server') app.go('servers');
   if (hash === 'mods') app.tab = 'mods';
   if (hash === 'share' || hash === 'export') app.instanceDialog = { kind: hash, id: 'emberfall' };
@@ -235,7 +256,14 @@ export function applyPreview(app: typeof App) {
     app.logTick++;
   }
   if (hash === 'task') {
-    app.tasks.push({ id: 't', title: 'Launching Emberfall', done: 318, total: 506, detail: 'Downloading Minecraft' });
+    app.tasks.push(
+      { id: 't', title: 'Launching Emberfall', done: 318e6, total: 506e6, detail: 'Downloading Minecraft', downloading: true, paused: false, rate: 12.4e6, sample: null },
+      { id: 'u', title: 'Installing modpack', done: 40e6, total: 512e6, detail: 'Downloading pack files', downloading: true, paused: true, rate: null, sample: null },
+    );
+    app.finishedTasks = [
+      { id: 'a', title: 'Updating Emberfall', result: 'done', at: new Date(Date.now() - 240000).toISOString() },
+      { id: 'b', title: 'Creating First Light', result: 'failed', at: new Date().toISOString(), message: "Couldn't reach the internet." },
+    ];
   }
   if (hash === 'crash-unclear') {
     app.crash = {
@@ -284,6 +312,12 @@ const SAMPLE_LOG = [
   '[Render thread/INFO] Sound engine started',
 ].map((text) => ({ text, error: text.includes('/ERROR]') }));
 
+const OPTION_LINES = `ao:true|biomeBlendRadius:2|enableVsync:true|entityShadows:true|fov:0.5|gamma:0.5|graphicsMode:1|guiScale:3|maxFps:120|particles:0|renderClouds:"true"|renderDistance:12|simulationDistance:10|bobView:true|soundCategory_master:1.0|soundCategory_music:0.3|soundCategory_hostile:0.8|showSubtitles:false|mouseSensitivity:0.5|autoJump:false|toggleCrouch:false|chatOpacity:1.0|chatVisibility:0|lang:en_us|narrator:0|glintSpeed:0.5|modelPart_cape:true|modelPart_hat:true|mainHand:"right"|allowServerListing:true|key_key.attack:key.mouse.left|key_key.use:key.mouse.right|key_key.forward:key.keyboard.w|key_key.sneak:key.keyboard.left.shift|key_key.jump:key.keyboard.space|key_key.inventory:key.keyboard.e|key_key.chat:key.keyboard.t|key_key.smoothCamera:key.keyboard.unknown|key_zoomify.key.zoom:key.keyboard.c|key_iris.keybind.toggleShaders:key.keyboard.k|key_journeymap.map:key.keyboard.k`;
+let mockOptions = OPTION_LINES.split('|').map((line) => {
+  const at = line.indexOf(':');
+  return { key: line.slice(0, at), value: line.slice(at + 1), shared: false };
+});
+
 let mockSettings = {
   memoryMb: 6144,
   releaseDelayHours: 48,
@@ -297,6 +331,7 @@ let mockSettings = {
   language: 'system',
   shareSettings: false,
   discordPresence: false,
+  sandbox: { mode: 'never', network: true, downloads: false, documents: false, folders: [] as string[] },
   shareServers: true,
   sharedChoices: {} as Record<string, boolean>,
   starters: {
@@ -317,14 +352,70 @@ export function mockCall(command: string, args?: Record<string, unknown>): unkno
           { id: 'f2', username: 'Fennec', online: false, lastSeen: new Date(Date.now() - 7200000).toISOString(), playing: null, hosting: null },
         ],
       };
+    case 'friend_account':
+      return 'Wayfarer';
+    case 'shared_overview':
+      return {
+        owned: [{ id: 's1', name: 'Emberfall', revision: 3, updatedAt: hoursAgo(5), members: [{ id: 'f1', username: 'Maple', joined: true }, { id: 'f3', username: 'Juniper', joined: false }] }],
+        joined: [{ id: 's2', name: 'Riverside', owner: 'Fennec', ownerId: 'f2', minecraft: '1.21.4', loader: 'fabric', revision: 2, updatedAt: hoursAgo(30), accepted: false }],
+      };
+    case 'send_preview': {
+      const first = location.hash === '#share-first';
+      const change = (kind: string, name: string, from: string | null, to: string | null, unknown = false) => ({ change: kind, name, from, to, unknown });
+      return {
+        first,
+        changes: first
+          ? [change('added', 'Emberfall Tweaks', null, '1.2', true), change('added', 'Lithium', null, '0.15.3'), change('added', 'Sodium', null, '0.6.13')]
+          : [change('added', 'Create', null, '6.0.1'), change('updated', 'Emberfall Tweaks', '1.1', '1.2', true), change('updated', 'Sodium', '0.6.12', '0.6.13'), change('removed', 'Old Roads', '2.0', null)],
+        configs: [
+          { path: 'config/emberfall.toml', size: 2140, shared: true, changed: true },
+          { path: 'config/sodium-options.json', size: 1480, shared: true, changed: false },
+          { path: 'options.txt', size: 5320, shared: false, changed: true },
+        ],
+        custom: ['Emberfall Tweaks'],
+      };
+    }
+    case 'send_shared':
+      return 4;
+    case 'share_make_code':
+      return { code: 'K7QMW2XR9TPD', expiresAt: new Date(Date.now() + 7 * 86400000).toISOString() };
+    case 'share_use_code':
+      return 's2';
+    case 'sandbox_problem':
+      return null;
+    case 'shared_preview':
+      return {
+        id: 's2', name: 'Riverside', owner: 'Fennec', minecraft: '1.21.4', loader: { kind: 'fabric', version: '0.16.10' }, revision: 3, configs: 2,
+        changes: [
+          { change: 'added', name: 'Riverside Fixes', from: null, to: '1.0', unknown: true },
+          { change: args?.instance ? 'updated' : 'added', name: 'Lithium', from: args?.instance ? '0.15.2' : null, to: '0.15.3', unknown: false },
+          { change: args?.instance ? 'removed' : 'added', name: 'Sodium', from: args?.instance ? '0.6.13' : null, to: args?.instance ? null : '0.6.13', unknown: false },
+        ],
+        unknown: ['Riverside Fixes'],
+      };
     case 'share_code':
       return { code: 'waymark1.7VbbbttGEP2VBZ-SgKQpybJsAX1I', leftOut: ['Emberfall Tweaks', 'my-recipes-1.2'] };
     case 'library':
       return location.hash === '#empty' ? [] : LIBRARY.map((entry, index) => ({ ...entry, running: location.hash === '#running' && index === 1 }));
+    case 'try_mod':
+      return new Promise((done) => setTimeout(() => {
+        const wanted = args?.wanted as Trying;
+        LIBRARY.push({ ...instance('trying', wanted.title, '1.21.4', 'fabric', 2, 0, 1), trying: wanted });
+        done(LIBRARY.at(-1));
+      }, 1500));
+    case 'add_tried':
+    case 'toss_try':
+      LIBRARY.splice(LIBRARY.findIndex((entry) => entry.trying), 1);
+      return command === 'toss_try' ? { id: 'tossed' } : { id: 'w1', label: 'Installed Sodium', at: hoursAgo(0), kind: 'install' };
+    case 'keep_try': {
+      const entry = LIBRARY.find((each) => each.trying);
+      if (entry) entry.trying = undefined;
+      return entry;
+    }
     case 'accounts':
       return [{ uuid: 'a', name: 'Wayfarer', ownsGame: true, verifiedAt: hoursAgo(2), active: true }];
     case 'minecraft_versions':
-      return { latest: '26.3', versions: ['26.3', '26.2', '26.1.2', '1.21.11', '1.21.4', '1.21.1', '1.20.1'].map((id) => ({ id, kind: 'release' })) };
+      return { latest: '26.3', versions: GAME_VERSIONS.map(([id, released, era]) => ({ id, kind: era, era, released: `${released}T12:00:00+00:00` })) };
     case 'instance_content':
     case 'set_content_enabled':
       return args?.kind === 'mod' ? sampleMods() : sampleMods().slice(0, 6).map((pack) => ({ ...pack, file: pack.file.replace('.jar', '.zip') }));
@@ -447,18 +538,26 @@ export function mockCall(command: string, args?: Record<string, unknown>): unkno
       if (args?.keep) mockKept.unshift(server);
       return mockKept;
     }
+    case 'sandbox_problem':
+      return null;
     case 'discord_available':
       return true;
     case 'known_servers':
       return [{ name: 'Hypixel', address: 'mc.hypixel.net', icon: null, instances: [{ id: 'emberfall', name: 'Emberfall', minecraft: '1.21.4' }, { id: 'quiet-skies', name: 'Quiet Skies', minecraft: '1.21.4' }] }];
+    case 'game_options':
+      return args?.id === 'starfall' ? { options: [], legacy: false } : { options: mockOptions.map((option) => ({ ...option, shared: mockSettings.shareSettings })), legacy: false };
+    case 'set_game_options':
+    case 'set_shared_options': {
+      const changes = args?.changes as Record<string, string>;
+      mockOptions = mockOptions.map((option) => ({ ...option, value: changes[option.key] ?? option.value }));
+      return null;
+    }
+    case 'option_names':
+      return { words: { 'options.fov': 'FOV', 'key.attack': 'Attack/Destroy', 'zoomify.key.zoom': 'Zoom', 'iris.keybind.toggleShaders': 'Toggle Shaders', 'journeymap.map': 'Fullscreen Map' }, languages: [['en_us', 'English (US)'], ['de_de', 'Deutsch (Deutschland)']] };
     case 'shared_settings':
       return {
         sets: mockSettings.shareSettings
-          ? [{ family: 'modern', label: 'Minecraft 1.13 and newer', from: 'Emberfall', options: [
-              { key: 'fov', value: '0.5', shared: mockSettings.sharedChoices.fov ?? true },
-              { key: 'key_key.jump', value: 'key.keyboard.space', shared: mockSettings.sharedChoices['key_key.jump'] ?? true },
-              { key: 'resourcePacks', value: '["vanilla"]', shared: mockSettings.sharedChoices.resourcePacks ?? false },
-            ] }]
+          ? [{ family: 'modern', label: 'Minecraft 1.13 and newer', from: 'Emberfall', options: mockOptions.map((option) => ({ ...option, shared: (mockSettings.sharedChoices as Record<string, boolean>)[option.key] ?? true })) }]
           : [],
         serversFrom: mockSettings.shareSettings ? 'Emberfall' : null,
       };
@@ -492,6 +591,13 @@ export function mockCall(command: string, args?: Record<string, unknown>): unkno
         folder: `${root}\\instances\\${id}\\game`,
       };
     }
+    case 'tasks':
+      return [];
+    case 'pause_task':
+    case 'cancel_task':
+      return true;
+    case 'repair':
+      return { checked: 4213, game: 2, content: ['Sodium'], lost: ['Our SMP Recipes'] };
     default:
       return null;
   }

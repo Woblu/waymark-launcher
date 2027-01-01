@@ -423,6 +423,7 @@ mod tests {
             created_at: time::OffsetDateTime::UNIX_EPOCH,
             last_played: None,
             playtime_secs: 0,
+            beat_dragon: false,
             memory_mb: None,
             jvm_args: Vec::new(),
             java_path: None,
@@ -433,6 +434,7 @@ mod tests {
             keeps_own_settings: false,
             server: None,
             imported_from: None,
+            trying: None,
             options: crate::instance::LaunchOptions::default(),
         };
         let text = notes(&instance, &["Sodium".to_string()]);

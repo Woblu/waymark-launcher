@@ -6,6 +6,7 @@
   import { api, instanceIcon, openFolder } from '../lib/api';
   import type { ContentKind, ManualFile, PackUpdate } from '../lib/api';
   import { loaderName, playtime, timeAgo } from '../lib/format';
+  import { growthOf } from '../lib/landscape';
   import { instanceMenu } from '../lib/instance-menu';
   import { app } from '../lib/state.svelte';
   import type { InstanceTab } from '../lib/state.svelte';
@@ -15,6 +16,7 @@
   import ModsTab from './ModsTab.svelte';
   import PacksTab from './PacksTab.svelte';
   import ServerTab from './ServerTab.svelte';
+  import ShareTab from './ShareTab.svelte';
   import TrailTab from './TrailTab.svelte';
   import WorldsTab from './WorldsTab.svelte';
 
@@ -27,6 +29,7 @@
     { id: 'worlds', label: 'Worlds' },
     { id: 'trail', label: 'Waymarks' },
     { id: 'logs', label: 'Logs' },
+    { id: 'share', label: 'Share' },
     { id: 'server', label: 'Server' },
   ];
 
@@ -39,7 +42,7 @@
   const entry = $derived(app.entry(id));
   const vanilla = $derived(entry?.loader.kind === 'vanilla');
   let filled = $state<InstanceTab[]>([]);
-  const tabs = $derived(TABS.filter((item) => !vanilla || !CONTENT_TABS.some((tab) => tab.id === item.id) || filled.includes(item.id)));
+  const tabs = $derived(TABS.filter((item) => item.id !== 'share' || app.friendsAvailable || !!entry?.sharing).filter((item) => !vanilla || !CONTENT_TABS.some((tab) => tab.id === item.id) || filled.includes(item.id)));
   const picture = $derived(entry ? instanceIcon(entry, app.iconTick) : undefined);
 
   let packUpdate = $state<PackUpdate | null>(null);
@@ -79,20 +82,7 @@
     try {
       const report = await api.updatePack(id);
       packUpdate = null;
-      const notes = [
-        report.kept.length ? `Kept ${report.kept.length} of your changes.` : '',
-        report.stayedRemoved.length ? `${report.stayedRemoved.length} files you removed stayed out.` : '',
-        report.minecraftChanged ? 'Minecraft changed version, so check that your own mods still fit.' : '',
-        'You can undo this from Waymarks.',
-      ];
-      // One sentence a line, so each is translated on its own.
-      app.changed(id, `Updated to ${report.version}`, notes.filter(Boolean).join('\n'));
-      app.contentTick++;
-      // Files still to be fetched by hand would stop the game, and the check would undo the update.
-      const check = report.manual.length ? undefined : () => void app.checkUpdate(id);
-      if (report.unverified.length) app.unverified = { instance: id, name: entry?.name ?? '', files: report.unverified, updated: true, then: check };
-      else check?.();
-      await app.refresh();
+      await app.packUpdated(id, report);
     } catch (error) {
       app.fail(error, 'Could not update the pack');
     }
@@ -107,7 +97,7 @@
 {#if entry}
   <div class="page">
     <div class="scene top">
-      <Art seed={entry.name} width={480} height={100} />
+      <Art seed={entry.name} width={480} height={100} growth={growthOf(entry)} />
       <div class="heading">
         {#if picture}<img class="picture" src={picture} alt="" />{/if}
         <div class="names">
@@ -137,7 +127,12 @@
       </div>
     {/if}
 
-    {#if packUpdate}
+    {#if packUpdate && entry.sharing}
+      <div class="notice">
+        <span><strong>{`${app.shared?.joined.find((one) => one.id === entry.sharing?.id)?.owner ?? 'The owner'} sent an update.`}</strong> Your own mods and edited files are kept.</span>
+        <button class="btn" disabled={entry.running} title={entry.running ? 'Close the game first.' : undefined} onclick={() => (app.sharedUpdate = { instance: id, play: false })}>See what's new</button>
+      </div>
+    {:else if packUpdate}
       <div class="notice">
         <span><strong>{`${packUpdate.name} ${packUpdate.latest} is available.`}</strong> {`You're on ${packUpdate.current}. Your own mods and edited files are kept.`}</span>
         <button class="btn" disabled={updatingPack || entry.running} title={entry.running ? 'Close the game first.' : undefined} onclick={updatePack}>{updatingPack ? 'Updating' : 'Update pack'}</button>
@@ -167,6 +162,8 @@
         <TrailTab {id} />
       {:else if app.tab === 'logs'}
         <LogsTab {id} />
+      {:else if app.tab === 'share'}
+        <ShareTab {entry} />
       {:else if app.tab === 'server'}
         <ServerTab {id} />
       {:else}

@@ -3,13 +3,15 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use md5::Md5;
-use reqwest::Url;
+use reqwest::header::{CONTENT_RANGE, ETAG, HeaderMap, HeaderValue, IF_RANGE, RANGE};
 use reqwest::redirect::Policy;
+use reqwest::{StatusCode, Url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha1::{Digest, Sha1};
@@ -18,10 +20,13 @@ use tokio::io::AsyncWriteExt;
 
 use crate::brand::{CURSEFORGE_API_KEY, USER_AGENT};
 use crate::error::{Error, Result};
+use crate::event::{Control, Task};
 use crate::mojang::RESOURCES_URL;
 
 const PARALLEL_DOWNLOADS: usize = 24;
 const ATTEMPTS: u32 = 4;
+/// Getting this much further makes up for earlier failures.
+const REAL_PROGRESS: u64 = 1 << 20;
 const MAX_REDIRECTS: usize = 10;
 /// Sounds from versions Mojang no longer serves. Files here are named by their
 /// hash and checked against it, so this server can't hand back anything else.
@@ -44,6 +49,7 @@ pub struct Fetch {
     pub size: Option<u64>,
 }
 
+#[derive(Clone)]
 enum Hashing {
     Nothing,
     Md5(Md5),
@@ -93,6 +99,7 @@ const MAX_FILE_BYTES: u64 = 16 << 30;
 #[derive(Clone)]
 pub struct Net {
     client: reqwest::Client,
+    kept: Option<Kept>,
 }
 
 impl Net {
@@ -113,7 +120,18 @@ impl Net {
                 }
             }))
             .build()?;
-        Ok(Net { client })
+        Ok(Net { client, kept: None })
+    }
+
+    /// Keeps unfinished downloads in the cache folder, so trying again after a lost
+    /// connection carries on from them.
+    pub(crate) fn keeping_downloads(mut self, cache: &Path) -> Self {
+        self.kept = Some(Kept {
+            folder: cache.join(KEPT),
+            staging: cache.join("staging"),
+            busy: Arc::default(),
+        });
+        self
     }
 
     pub fn client(&self) -> &reqwest::Client {
@@ -167,107 +185,398 @@ impl Net {
     }
 
     pub async fn fetch(&self, item: &Fetch) -> Result<()> {
-        self.fetch_with(item, &|_| {}).await
+        self.fetch_with(item, &Control::default(), &|_| {}).await
     }
 
-    async fn fetch_with(&self, item: &Fetch, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<()> {
-        if already_there(item).await {
-            on_bytes(item.size.unwrap_or(0));
-            return Ok(());
-        }
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            match self.download(item, on_bytes).await {
-                Ok(()) => return Ok(()),
-                Err(Error::Status { status: 404, .. }) if older_copy(&item.url).is_some() => {
-                    let older = Fetch {
-                        url: older_copy(&item.url).unwrap_or_default(),
-                        ..item.clone()
-                    };
-                    return Box::pin(self.fetch_with(&older, on_bytes)).await;
-                }
-                Err(error) if attempt >= ATTEMPTS || !worth_retrying(&error) => return Err(error),
-                Err(error) => {
-                    tracing::warn!(url = %item.url, %error, attempt, "download failed, retrying");
-                    tokio::time::sleep(Duration::from_millis(250 << attempt)).await;
-                }
-            }
-        }
-    }
-
-    async fn download(&self, item: &Fetch, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<()> {
-        if let Some(parent) = item.dest.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        let part = temp_beside(&item.dest);
-        match self.stream_to(item, &part, on_bytes).await {
-            Ok(()) => Ok(tokio::fs::rename(&part, &item.dest).await?),
-            Err(error) => {
-                let _ = tokio::fs::remove_file(&part).await;
-                Err(error)
-            }
-        }
-    }
-
-    async fn stream_to(
-        &self,
-        item: &Fetch,
-        part: &Path,
-        on_bytes: &(dyn Fn(u64) + Sync),
-    ) -> Result<()> {
-        let mut request = self.client.get(&item.url);
-        if let Some(key) = curseforge_key_for(&item.url, CURSEFORGE_API_KEY) {
-            request = request.header("x-api-key", key);
-        }
-        let response = request.send().await?;
-        check(&item.url, &response)?;
-        let mut file = tokio::fs::File::create(part).await?;
-        let mut hashing = Hashing::new(&item.hash);
-        let mut body = response.bytes_stream();
-        let mut length = 0;
-        while let Some(chunk) = body.try_next().await? {
-            length += chunk.len() as u64;
-            if length > MAX_FILE_BYTES {
-                return Err(too_big(&item.url));
-            }
-            hashing.update(&chunk);
-            file.write_all(&chunk).await?;
-            on_bytes(chunk.len() as u64);
-        }
-        file.flush().await?;
-        drop(file);
-        if !hashing.matches(&item.hash) {
-            return Err(Error::HashMismatch {
-                url: item.url.clone(),
-            });
-        }
-        Ok(())
-    }
-
-    /// Fetches a batch at once and reports `(bytes done, bytes total)`.
-    pub async fn fetch_all(
-        &self,
-        items: Vec<Fetch>,
-        progress: impl Fn(u64, u64) + Sync,
-    ) -> Result<()> {
+    /// Fetches a batch at once. The player can pause or cancel it through its task,
+    /// which shows how many bytes are in.
+    pub async fn fetch_all(&self, items: Vec<Fetch>, task: &Task, detail: &str) -> Result<()> {
         let mut seen = HashSet::new();
         let items: Vec<Fetch> = items
             .into_iter()
             .filter(|i| seen.insert(i.dest.clone()))
             .collect();
         let total: u64 = items.iter().filter_map(|i| i.size).sum();
-        let done = AtomicU64::new(0);
-        let on_bytes = |n: u64| {
+        let done = AtomicI64::new(0);
+        let count = |n: i64| {
             let now = done.fetch_add(n, Ordering::Relaxed) + n;
-            progress(now.min(total), total);
+            task.downloading((now.max(0) as u64).min(total), total, detail);
         };
-        let on_bytes = &on_bytes;
-        stream::iter(items)
-            .map(|item| async move { self.fetch_with(&item, on_bytes).await })
+        let count = &count;
+        let fetched = stream::iter(0..items.len())
+            .map(|at| self.fetch_with(&items[at], task.control(), count))
             .buffer_unordered(PARALLEL_DOWNLOADS)
             .try_collect::<()>()
-            .await
+            .await;
+        // After a lost connection everything that did arrive is kept for next time.
+        // Once it's all here, or the player gave up on it, there's no next time.
+        if matches!(fetched, Ok(()) | Err(Error::Cancelled))
+            && let Some(kept) = &self.kept
+        {
+            kept.forget(&items, fetched.is_err()).await;
+        }
+        fetched
+    }
+
+    async fn fetch_with(&self, item: &Fetch, control: &Control, count: Count<'_>) -> Result<()> {
+        control.ready().await?;
+        if already_there(item).await {
+            count(item.size.unwrap_or(0) as i64);
+            return Ok(());
+        }
+        if let Some(parent) = item.dest.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        if let Some(kept) = &self.kept
+            && let Some(size) = kept.bring_back(item).await
+        {
+            count(size as i64);
+            return Ok(());
+        }
+        let mut part = Part::open(item, self.kept.as_ref()).await?;
+        count(part.length as i64);
+        self.fill(item, control, &mut part, count).await?;
+        part.finish(&item.dest).await?;
+        if let Some(kept) = &self.kept {
+            kept.keep(item).await;
+        }
+        Ok(())
+    }
+
+    /// Downloads into `part` until it's whole, picking up from where it stopped
+    /// after a pause or a lost connection.
+    async fn fill(
+        &self,
+        item: &Fetch,
+        control: &Control,
+        part: &mut Part,
+        count: Count<'_>,
+    ) -> Result<()> {
+        let mut url = item.url.clone();
+        let (mut attempt, mut furthest) = (0, part.length);
+        // It was closed between the last byte and moving it into place.
+        if part.length > 0 && item.hash != Expected::Nothing && part.matches(&item.hash) {
+            return Ok(());
+        }
+        loop {
+            control.ready().await?;
+            let error = match self.stream_to(&url, control, part, count).await {
+                Ok(false) => continue,
+                Ok(true) if part.matches(&item.hash) => return Ok(()),
+                Ok(true) => {
+                    part.restart(count).await?;
+                    Error::HashMismatch { url: url.clone() }
+                }
+                Err(Error::Status { status: 404, .. }) if older_copy(&url).is_some() => {
+                    url = older_copy(&url).unwrap_or_default();
+                    part.restart(count).await?;
+                    continue;
+                }
+                // It has nothing past what's here, so what's here can't be right.
+                Err(Error::Status { status: 416, .. }) if part.length > 0 => {
+                    part.restart(count).await?;
+                    Error::HashMismatch { url: url.clone() }
+                }
+                Err(error) => error,
+            };
+            // A bad connection that still gets somewhere can take as long as it needs.
+            if part.length > furthest + REAL_PROGRESS {
+                (furthest, attempt) = (part.length, 0);
+            }
+            attempt += 1;
+            if attempt >= ATTEMPTS || !worth_retrying(&error) {
+                return Err(error);
+            }
+            tracing::warn!(%url, %error, attempt, "download failed, retrying");
+            tokio::time::sleep(Duration::from_millis(250 << attempt)).await;
+        }
+    }
+
+    /// Whether the end was reached. It wasn't if the player paused or cancelled.
+    async fn stream_to(
+        &self,
+        url: &str,
+        control: &Control,
+        part: &mut Part,
+        count: Count<'_>,
+    ) -> Result<bool> {
+        let mut request = self.client.get(url);
+        if let Some(key) = curseforge_key_for(url, CURSEFORGE_API_KEY) {
+            request = request.header("x-api-key", key);
+        }
+        if part.length > 0 && !part.can_resume() {
+            part.restart(count).await?;
+        }
+        if part.length > 0 {
+            request = request.header(RANGE, format!("bytes={}-", part.length));
+            if let Some(tag) = &part.tag {
+                request = request.header(IF_RANGE, tag);
+            }
+        }
+        let response = tokio::select! {
+            response = request.send() => response?,
+            () = control.halted() => return Ok(false),
+        };
+        check(url, &response)?;
+        let start = response
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|range| {
+                range
+                    .to_str()
+                    .ok()?
+                    .strip_prefix("bytes ")?
+                    .split('-')
+                    .next()
+            })
+            .and_then(|start| start.trim().parse::<u64>().ok());
+        let goes_on =
+            response.status() == StatusCode::PARTIAL_CONTENT && start == Some(part.length);
+        if part.length > 0 && !goes_on {
+            part.restart(count).await?;
+            if response.status() == StatusCode::PARTIAL_CONTENT {
+                return Err(Error::HashMismatch { url: url.into() });
+            }
+        }
+        part.tag = strong_tag(response.headers());
+        let mut body = response.bytes_stream();
+        loop {
+            let chunk = tokio::select! {
+                chunk = body.try_next() => chunk?,
+                () = control.halted() => {
+                    part.file()?.flush().await?;
+                    return Ok(false);
+                }
+            };
+            let Some(chunk) = chunk else { break };
+            if part.length + chunk.len() as u64 > MAX_FILE_BYTES {
+                return Err(too_big(url));
+            }
+            part.file()?.write_all(&chunk).await?;
+            part.hashing.update(&chunk);
+            part.length += chunk.len() as u64;
+            count(chunk.len() as i64);
+        }
+        part.file()?.flush().await?;
+        Ok(true)
+    }
+}
+
+/// Told how many bytes came in, or below zero when some have to be fetched again.
+type Count<'a> = &'a (dyn Fn(i64) + Sync);
+
+/// What marks one exact copy of a file on a server, so the rest of a file without a
+/// checksum can't come from a newer one.
+fn strong_tag(headers: &HeaderMap) -> Option<HeaderValue> {
+    let tag = headers.get(ETAG)?;
+    (!tag.as_bytes().starts_with(b"W/")).then(|| tag.clone())
+}
+
+/// The folder inside the cache for downloads that aren't finished with.
+pub(crate) const KEPT: &str = "downloads";
+
+/// Downloads that can go on later, even after the launcher was closed. They're named
+/// by their checksum, so the same file is recognised whoever asks for it.
+#[derive(Clone)]
+struct Kept {
+    folder: PathBuf,
+    /// Where installs gather their files. Those are thrown away with an install that
+    /// fails, so finished ones are kept here as well until the whole batch is in.
+    staging: PathBuf,
+    busy: Arc<Mutex<HashSet<PathBuf>>>,
+}
+
+impl Kept {
+    fn path(&self, item: &Fetch) -> Option<PathBuf> {
+        let (Expected::Sha1(hash) | Expected::Sha512(hash)) = &item.hash else {
+            return None;
+        };
+        let hash = hash.to_ascii_lowercase();
+        let real = matches!(hash.len(), 40 | 128) && hash.bytes().all(|b| b.is_ascii_hexdigit());
+        // A whole SHA-512 makes a path too long for Windows in a deep folder.
+        real.then(|| self.folder.join(&hash[..40]))
+    }
+
+    fn is_staged(&self, item: &Fetch) -> bool {
+        item.dest.starts_with(&self.staging)
+    }
+
+    /// Puts a file kept from an earlier try in place and returns its size.
+    async fn bring_back(&self, item: &Fetch) -> Option<u64> {
+        let kept = self.path(item).filter(|_| self.is_staged(item))?;
+        let size = tokio::fs::metadata(&kept).await.ok()?.len();
+        let right = matching(&kept, &item.hash).await;
+        if !right || link(&kept, &item.dest).await.is_err() {
+            return None;
+        }
+        Some(size)
+    }
+
+    async fn keep(&self, item: &Fetch) {
+        if let Some(kept) = self.path(item).filter(|_| self.is_staged(item)) {
+            let _ = link(&item.dest, &kept).await;
+        }
+    }
+
+    async fn forget(&self, items: &[Fetch], unfinished: bool) {
+        for item in items {
+            let Some(kept) = self.path(item) else {
+                continue;
+            };
+            if self.is_staged(item) {
+                let _ = tokio::fs::remove_file(&kept).await;
+            }
+            if unfinished {
+                let _ = tokio::fs::remove_file(kept.with_extension("part")).await;
+            }
+        }
+    }
+}
+
+async fn link(from: &Path, to: &Path) -> std::io::Result<()> {
+    let _ = tokio::fs::remove_file(to).await;
+    if tokio::fs::hard_link(from, to).await.is_err() {
+        tokio::fs::copy(from, to).await?;
+    }
+    Ok(())
+}
+
+/// Whether a file on disk has the hash it should.
+pub(crate) async fn matching(path: &Path, expected: &Expected) -> bool {
+    let (path, expected) = (path.to_path_buf(), expected.clone());
+    tokio::task::spawn_blocking(move || {
+        hash_whole(&path, &expected).map(|(hashing, _)| hashing.matches(&expected))
+    })
+    .await
+    .is_ok_and(|read| read.unwrap_or(false))
+}
+
+/// Hashes everything in a file and says how long it was.
+fn hash_whole(path: &Path, expected: &Expected) -> std::io::Result<(Hashing, u64)> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hashing = Hashing::new(expected);
+    let (mut buffer, mut length) = (vec![0; 256 << 10], 0);
+    loop {
+        match file.read(&mut buffer)? {
+            0 => return Ok((hashing, length)),
+            read => {
+                hashing.update(&buffer[..read]);
+                length += read as u64;
+            }
+        }
+    }
+}
+
+/// Holds the name of a kept download, so two installs can't write to it at once.
+struct Busy(Arc<Mutex<HashSet<PathBuf>>>, PathBuf);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .expect("download list poisoned")
+            .remove(&self.1);
+    }
+}
+
+/// A file that's still coming in.
+struct Part {
+    path: PathBuf,
+    /// Taken once it's whole.
+    file: Option<tokio::fs::File>,
+    hashing: Hashing,
+    expected: Expected,
+    length: u64,
+    tag: Option<HeaderValue>,
+    /// Set for one that stays behind for the next try if this one fails.
+    kept: Option<Busy>,
+}
+
+impl Part {
+    async fn open(item: &Fetch, kept: Option<&Kept>) -> Result<Part> {
+        let shared = kept.and_then(|kept| {
+            let path = kept.path(item)?.with_extension("part");
+            let mut busy = kept.busy.lock().expect("download list poisoned");
+            busy.insert(path.clone())
+                .then(|| Busy(kept.busy.clone(), path))
+        });
+        // Two installs can want the same file at once. The second gets its own.
+        let path = shared
+            .as_ref()
+            .map_or_else(|| temp_beside(&item.dest), |busy| busy.1.clone());
+        let mut found = None;
+        if shared.is_some() {
+            if let Some(folder) = path.parent() {
+                tokio::fs::create_dir_all(folder).await?;
+            }
+            // Most files are new, so this only costs a look.
+            if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                let (reading, expected) = (path.clone(), item.hash.clone());
+                found = tokio::task::spawn_blocking(move || hash_whole(&reading, &expected).ok())
+                    .await
+                    .unwrap_or_default();
+            }
+        }
+        let (hashing, length) = found.unwrap_or_else(|| (Hashing::new(&item.hash), 0));
+        let file = if length > 0 {
+            let mut options = tokio::fs::OpenOptions::new();
+            options.append(true).open(&path).await?
+        } else {
+            tokio::fs::File::create(&path).await?
+        };
+        Ok(Part {
+            path,
+            file: Some(file),
+            hashing,
+            expected: item.hash.clone(),
+            length,
+            tag: None,
+            kept: shared,
+        })
+    }
+
+    fn file(&mut self) -> Result<&mut tokio::fs::File> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| Error::Other("the download was already finished".into()))
+    }
+
+    /// Without a checksum, only the server's own tag can tell that both halves are
+    /// from the same file.
+    fn can_resume(&self) -> bool {
+        self.expected != Expected::Nothing || self.tag.is_some()
+    }
+
+    async fn restart(&mut self, count: Count<'_>) -> Result<()> {
+        self.file = Some(tokio::fs::File::create(&self.path).await?);
+        self.hashing = Hashing::new(&self.expected);
+        self.tag = None;
+        count(-(self.length as i64));
+        self.length = 0;
+        Ok(())
+    }
+
+    fn matches(&self, expected: &Expected) -> bool {
+        self.hashing.clone().matches(expected)
+    }
+
+    async fn finish(mut self, dest: &Path) -> Result<()> {
+        // Closed first, because Windows is particular about files that are open.
+        if let Some(file) = self.file.take() {
+            drop(file.into_std().await);
+        }
+        Ok(tokio::fs::rename(&self.path, dest).await?)
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        // After `finish` it isn't there any more.
+        if self.kept.is_none() || self.length == 0 {
+            self.file = None;
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -386,6 +695,211 @@ pub async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server for one file that understands ranges, and hangs up or stalls when told to.
+    struct Host {
+        url: String,
+        asked: Arc<Mutex<Vec<Option<String>>>>,
+    }
+
+    /// `limits` says how much each answer sends before the line goes dead. After those,
+    /// everything arrives.
+    async fn host(body: Vec<u8>, limits: Vec<usize>, stall: bool) -> Host {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let seen = asked.clone();
+        tokio::spawn(async move {
+            let mut limits = limits.into_iter();
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (body, limit) = (body.clone(), limits.next());
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let mut request = vec![0; 4096];
+                    let read = socket.read(&mut request).await.unwrap_or(0);
+                    let text = String::from_utf8_lossy(&request[..read]).to_lowercase();
+                    let range = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix("range: bytes="))
+                        .map(String::from);
+                    seen.lock().unwrap().push(range.clone());
+                    let from: usize = range
+                        .and_then(|range| range.trim_end_matches('-').parse().ok())
+                        .unwrap_or(0);
+                    let rest = &body[from..];
+                    let head = if from > 0 {
+                        format!(
+                            "206 Partial Content\r\nContent-Range: bytes {from}-{}/{}",
+                            body.len() - 1,
+                            body.len()
+                        )
+                    } else {
+                        "200 OK".to_string()
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {head}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                        rest.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let sent = &rest[..limit.unwrap_or(rest.len()).min(rest.len())];
+                    let _ = socket.write_all(sent).await;
+                    let _ = socket.flush().await;
+                    if limit.is_some() && stall {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                });
+            }
+        });
+        Host { url, asked }
+    }
+
+    fn sample(size: usize) -> (Vec<u8>, Expected) {
+        let body: Vec<u8> = (0..size).map(|n| (n * 7 % 251) as u8).collect();
+        let hash = Expected::Sha1(hex::encode(Sha1::digest(&body)));
+        (body, hash)
+    }
+
+    fn files_in(folder: &Path) -> usize {
+        std::fs::read_dir(folder).map_or(0, |files| files.count())
+    }
+
+    #[tokio::test]
+    async fn a_lost_connection_carries_on_where_it_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (body, hash) = sample(300_000);
+        let server = host(body.clone(), vec![100_000], false).await;
+        let item = Fetch {
+            url: server.url,
+            dest: dir.path().join("mod.jar"),
+            hash,
+            size: Some(300_000),
+        };
+        let net = Net::new().unwrap().keeping_downloads(dir.path());
+        net.fetch(&item).await.unwrap();
+        assert_eq!(std::fs::read(&item.dest).unwrap(), body);
+        let asked = server.asked.lock().unwrap().clone();
+        assert_eq!(asked[0], None);
+        let from = asked[1].as_deref().unwrap().trim_end_matches('-');
+        assert!(from.parse::<usize>().unwrap() > 0, "{asked:?}");
+        assert_eq!(files_in(&dir.path().join(KEPT)), 0);
+    }
+
+    #[tokio::test]
+    async fn without_a_checksum_or_a_tag_it_starts_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let (body, _) = sample(200_000);
+        let server = host(body.clone(), vec![50_000], false).await;
+        let item = Fetch {
+            url: server.url,
+            dest: dir.path().join("mod.jar"),
+            hash: Expected::Nothing,
+            size: None,
+        };
+        let net = Net::new().unwrap().keeping_downloads(dir.path());
+        net.fetch(&item).await.unwrap();
+        assert_eq!(std::fs::read(&item.dest).unwrap(), body);
+        assert_eq!(*server.asked.lock().unwrap(), [None, None]);
+        assert_eq!(files_in(dir.path()), 1, "nothing half-finished is left");
+    }
+
+    #[tokio::test]
+    async fn a_paused_download_waits_and_then_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (body, hash) = sample(300_000);
+        let server = host(body.clone(), vec![100_000], true).await;
+        let item = Fetch {
+            url: server.url,
+            dest: dir.path().join("mod.jar"),
+            hash,
+            size: Some(300_000),
+        };
+        let (seen, mut progress) = tokio::sync::mpsc::unbounded_channel();
+        let emit: crate::event::Emitter = Arc::new(move |event| {
+            if let crate::event::Event::TaskProgress { id, done, .. } = event {
+                let _ = seen.send((id, done));
+            }
+        });
+        let net = Net::new().unwrap().keeping_downloads(dir.path());
+        let task = Task::start(&emit, "Installing");
+        let player = async {
+            let (id, _) = progress.recv().await.unwrap();
+            // Long enough for what the server sends before it stalls to be in.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(crate::event::pause_task(&id, true));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(server.asked.lock().unwrap().len(), 1, "it's waiting");
+            assert!(crate::event::pause_task(&id, false));
+        };
+        let (fetched, ()) = tokio::join!(
+            net.fetch_all(vec![item.clone()], &task, "Downloading"),
+            player
+        );
+        fetched.unwrap();
+        assert_eq!(std::fs::read(&item.dest).unwrap(), body);
+        let asked = server.asked.lock().unwrap().clone();
+        assert!(asked.len() == 2 && asked[1].is_some(), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn cancelling_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (body, hash) = sample(300_000);
+        let server = host(body, vec![100_000], true).await;
+        let item = Fetch {
+            url: server.url,
+            dest: dir.path().join("staging").join("one").join("mod.jar"),
+            hash,
+            size: Some(300_000),
+        };
+        let net = Net::new().unwrap().keeping_downloads(dir.path());
+        let task = Task::start(&crate::event::silent(), "Cancelled install");
+        let player = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let view = crate::event::tasks()
+                .into_iter()
+                .find(|view| view.title == "Cancelled install");
+            assert!(crate::event::cancel_task(&view.unwrap().id));
+        };
+        let (fetched, ()) = tokio::join!(
+            net.fetch_all(vec![item.clone()], &task, "Downloading"),
+            player
+        );
+        assert!(matches!(fetched, Err(Error::Cancelled)));
+        assert!(!item.dest.exists());
+        assert_eq!(files_in(&dir.path().join(KEPT)), 0);
+    }
+
+    #[tokio::test]
+    async fn an_install_that_fails_does_not_fetch_its_finished_files_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let net = Net::new().unwrap().keeping_downloads(dir.path());
+        let task = Task::start(&crate::event::silent(), "Installing");
+        let (body, hash) = sample(50_000);
+        let server = host(body.clone(), Vec::new(), false).await;
+        let whole = |folder: &str| Fetch {
+            url: server.url.clone(),
+            dest: dir.path().join("staging").join(folder).join("a.jar"),
+            hash: hash.clone(),
+            size: Some(50_000),
+        };
+        net.fetch_with(&whole("first"), task.control(), &|_| {})
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir.path().join("staging")).unwrap();
+
+        net.fetch_all(vec![whole("second")], &task, "Downloading")
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(whole("second").dest).unwrap(), body);
+        assert_eq!(server.asked.lock().unwrap().len(), 1);
+        assert_eq!(
+            files_in(&dir.path().join(KEPT)),
+            0,
+            "it isn't kept once it's in"
+        );
+    }
 
     #[test]
     fn an_md5_is_really_compared() {

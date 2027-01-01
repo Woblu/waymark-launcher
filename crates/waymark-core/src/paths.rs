@@ -59,6 +59,10 @@ impl Paths {
     pub fn natives(&self, version: &str) -> PathBuf {
         self.root.join("natives").join(version)
     }
+    /// What games keep between sandboxed plays, and what starts them.
+    pub(crate) fn sandbox(&self) -> PathBuf {
+        self.root.join("sandbox")
+    }
     pub fn instances(&self) -> PathBuf {
         self.root.join("instances")
     }

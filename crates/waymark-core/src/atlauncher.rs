@@ -373,12 +373,9 @@ impl Core {
             .filter(|pack| text.is_empty() || pack.name.to_lowercase().contains(&text))
             .filter_map(|pack| {
                 let versions = usable(pack);
-                let latest = versions.iter().find(|version| {
-                    query
-                        .minecraft
-                        .as_ref()
-                        .is_none_or(|wanted| *wanted == version.minecraft)
-                })?;
+                let latest = versions
+                    .iter()
+                    .find(|version| query.wants_version(&version.minecraft))?;
                 Some((pack, latest.published))
             })
             .collect();

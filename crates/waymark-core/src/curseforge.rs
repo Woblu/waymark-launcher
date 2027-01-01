@@ -313,11 +313,33 @@ pub async fn categories(net: &Net, kind: ContentKind) -> Result<Vec<SearchCatego
         .collect())
 }
 
+/// How many versions and loaders CurseForge takes in one search.
+const MOST_VERSIONS: usize = 4;
+const MOST_LOADERS: usize = 5;
+
+/// A list the way CurseForge reads one, like `["1.21.4","1.21.5"]`.
+fn some_of(values: &[impl AsRef<str>], most: usize) -> String {
+    let quoted: Vec<String> = values
+        .iter()
+        .take(most)
+        .map(|value| serde_json::json!(value.as_ref()).to_string())
+        .collect();
+    format!("[{}]", quoted.join(","))
+}
+
 pub async fn search(net: &Net, query: &SearchQuery) -> Result<ContentPage> {
     let game = MINECRAFT.to_string();
     let index = query.offset.to_string();
     let size = query.limit.clamp(1, 50).to_string();
     let chosen = format!("[{}]", query.categories.join(","));
+    let mut loaders: Vec<&str> = query
+        .loaders
+        .iter()
+        .filter_map(|loader| loader_type(*loader))
+        .collect();
+    loaders.sort_unstable();
+    loaders.dedup();
+    let loader_list = some_of(&loaders, MOST_LOADERS);
     let mut parameters = vec![
         ("gameId", game.as_str()),
         ("classId", class_id(query.kind)),
@@ -327,16 +349,22 @@ pub async fn search(net: &Net, query: &SearchQuery) -> Result<ContentPage> {
         ("index", index.as_str()),
         ("pageSize", size.as_str()),
     ];
-    if let Some(minecraft) = &query.minecraft {
-        parameters.push(("gameVersion", minecraft));
+    let versions = some_of(&query.versions, MOST_VERSIONS);
+    match query.versions.as_slice() {
+        [] => {}
+        [version] => parameters.push(("gameVersion", version)),
+        _ => parameters.push(("gameVersions", versions.as_str())),
     }
     if !query.categories.is_empty() {
         parameters.push(("categoryIds", chosen.as_str()));
     }
     if matches!(query.kind, ContentKind::Mod | ContentKind::Modpack)
-        && let Some(loader) = query.loader.and_then(loader_type)
+        && let Some(first) = loaders.first()
     {
-        parameters.push(("modLoaderType", loader));
+        parameters.push(match loaders.len() {
+            1 => ("modLoaderType", *first),
+            _ => ("modLoaderTypes", loader_list.as_str()),
+        });
     }
     let page: Page<Mod> = net
         .client()

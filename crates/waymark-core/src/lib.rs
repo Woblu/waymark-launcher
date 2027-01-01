@@ -19,6 +19,7 @@ pub mod export;
 pub mod external;
 pub mod find_crash;
 pub mod ftb;
+pub mod game_options;
 pub mod gamelog;
 #[cfg(windows)]
 pub(crate) mod hidden_game;
@@ -27,6 +28,7 @@ pub mod identify;
 pub mod install;
 pub mod instance;
 pub mod java;
+mod journey;
 #[cfg(any(windows, test))]
 pub(crate) mod keep;
 pub mod launch;
@@ -46,6 +48,8 @@ pub mod paths;
 pub mod port_map;
 pub mod presets;
 pub mod projects;
+pub mod repair;
+pub mod sandbox;
 pub mod screenshots;
 pub mod server_list;
 pub mod share;
@@ -61,6 +65,7 @@ pub mod technic;
 pub mod trash;
 #[cfg(any(windows, test))]
 pub(crate) mod trial;
+pub mod try_mod;
 pub(crate) mod versions;
 pub mod waymarks;
 pub mod worlds;
@@ -122,6 +127,8 @@ pub struct Settings {
     pub shared_choices: BTreeMap<String, bool>,
     /// Shows the instance being played on the player's Discord profile.
     pub discord_presence: bool,
+    /// When games are shut in, for instances without a choice of their own.
+    pub sandbox: sandbox::SandboxSettings,
 }
 
 impl Default for Settings {
@@ -143,6 +150,7 @@ impl Default for Settings {
             share_servers: true,
             shared_choices: BTreeMap::new(),
             discord_presence: false,
+            sandbox: sandbox::SandboxSettings::default(),
         }
     }
 }
@@ -190,10 +198,11 @@ impl Core {
     pub fn new(root: impl Into<PathBuf>, events: Emitter) -> Result<Self> {
         let paths = Paths::new(root);
         fs::create_dir_all(paths.root())?;
+        let net = Net::new()?.keeping_downloads(&paths.cache());
         Ok(Core {
             store: Store::new(paths.store()),
             paths,
-            net: Net::new()?,
+            net,
             events,
             games: Arc::default(),
             claimed: Arc::default(),

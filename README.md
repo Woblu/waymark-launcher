@@ -41,7 +41,7 @@ An instance is a lockfile (`waymark.lock`) plus files in a content-addressed sto
 
 ## Developing
 
-You need Rust 1.93 or newer, Node 22, and on Windows the Visual Studio C++ tools and WebView2.
+You need Rust 1.93 or newer, Node 22, a JDK (17), and on Windows the Visual Studio C++ tools and WebView2.
 
 ```powershell
 cargo test -p waymark-core            # the core's tests
@@ -108,4 +108,4 @@ Waymark Launcher stands on other people's work, and none of it is shipped inside
 
 ## License
 
-Waymark Launcher is licensed under the [GNU General Public License v3.0](LICENSE). The Libre Franklin font is licensed under the [SIL Open Font License 1.1](apps/site/assets/fonts/OFL.txt), and so is the Monocraft font used for skin name tags ([license](apps/desktop/public/licenses/monocraft-OFL.txt)). The cape maker's layout comes from James Harrison's [Minecraft Cape Creator](https://github.com/minecraftcapes/minecraft-cape-creator) for MinecraftCapes, under the [MIT License](apps/desktop/public/licenses/minecraft-cape-creator-MIT.txt).
+Waymark Launcher is licensed under the [GNU General Public License v3.0](LICENSE). The Libre Franklin font is licensed under the [SIL Open Font License 1.1](apps/site/assets/fonts/OFL.txt), and so is the Monocraft font used for skin name tags ([license](apps/desktop/public/licenses/monocraft-OFL.txt)). The cape maker's layout comes from James Harrison's [Minecraft Cape Creator](https://github.com/minecraftcapes/minecraft-cape-creator) for MinecraftCapes, under the [MIT License](apps/desktop/public/licenses/minecraft-cape-creator-MIT.txt). The sandbox is [Modrinth's](https://github.com/modrinth/code), copied into [crates/modrinth-sandbox](crates/modrinth-sandbox/WAYMARK.md) under the [MIT License](crates/modrinth-sandbox/LICENSE-MIT).

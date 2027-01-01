@@ -65,7 +65,7 @@ impl Core {
         }
     }
 
-    async fn fetch_modrinth_list(
+    pub(super) async fn fetch_modrinth_list(
         &self,
         items: &[Listed],
         files: &mut BTreeMap<String, TreeFile>,
@@ -118,9 +118,7 @@ impl Core {
             }),
         )?;
         self.net
-            .fetch_all(fetches, |done, total| {
-                task.progress(done, total, "Downloading pack files")
-            })
+            .fetch_all(fetches, task, "Downloading pack files")
             .await?;
         for (kind, version, file, dest) in ready {
             let stored = self.store.add(&dest, Placement::Link)?;
@@ -156,7 +154,7 @@ impl Core {
         Ok(gone)
     }
 
-    async fn fetch_curseforge_list(
+    pub(super) async fn fetch_curseforge_list(
         &self,
         items: &[Listed],
         files: &mut BTreeMap<String, TreeFile>,

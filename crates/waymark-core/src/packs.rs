@@ -33,6 +33,7 @@ use crate::technic;
 use crate::waymarks::WaymarkKind;
 use recognise::Kept;
 
+pub mod hosted;
 pub(crate) mod listed;
 pub mod recognise;
 
@@ -503,8 +504,11 @@ impl Core {
             let (tree, origin, icon) = self.technic_tree(project, task).await?;
             return self.install_tree(tree, Some(origin), icon, task).await;
         }
+        if source == ContentSource::Shared {
+            return Err(Error::NotFound("that pack".into()));
+        }
         let (path, origin, icon) = self
-            .download_pack(source, project, minecraft, version)
+            .download_pack(source, project, minecraft, version, task)
             .await?;
         let result = self
             .install_from_archive(&path, Some(origin), icon, task)
@@ -521,6 +525,7 @@ impl Core {
         project: &str,
         minecraft: Option<&str>,
         wanted: Option<&str>,
+        task: &Task,
     ) -> Result<(std::path::PathBuf, PackOrigin, Option<String>)> {
         // Its own folder, so two downloads of one name can't meet. The file inside
         // has to keep its name, which says what kind of pack it is.
@@ -550,12 +555,16 @@ impl Core {
                     .ok_or_else(|| Error::NotFound(format!("a file for {}", details.title)))?;
                 let path = staged.join(safe_relative(&file.filename)?);
                 self.net
-                    .fetch(&Fetch {
-                        url: file.url.clone(),
-                        dest: path.clone(),
-                        hash: Expected::Sha512(file.hashes.sha512.clone()),
-                        size: Some(file.size),
-                    })
+                    .fetch_all(
+                        vec![Fetch {
+                            url: file.url.clone(),
+                            dest: path.clone(),
+                            hash: Expected::Sha512(file.hashes.sha512.clone()),
+                            size: Some(file.size),
+                        }],
+                        task,
+                        "Downloading the pack",
+                    )
                     .await?;
                 let origin = PackOrigin {
                     source,
@@ -565,9 +574,10 @@ impl Core {
                 };
                 Ok((path, origin, details.icon_url))
             }
-            ContentSource::Ftb | ContentSource::AtLauncher | ContentSource::Technic => {
-                Err(Error::Other("these packs aren't single files".into()))
-            }
+            ContentSource::Ftb
+            | ContentSource::AtLauncher
+            | ContentSource::Technic
+            | ContentSource::Shared => Err(Error::Other("these packs aren't single files".into())),
             ContentSource::CurseForge => {
                 let id: u64 = project
                     .parse()
@@ -591,12 +601,16 @@ impl Core {
                 })?;
                 let path = staged.join(safe_relative(&file.file_name)?);
                 self.net
-                    .fetch(&Fetch {
-                        url,
-                        dest: path.clone(),
-                        hash: file.sha1().map_or(Expected::Nothing, Expected::Sha1),
-                        size: Some(file.file_length),
-                    })
+                    .fetch_all(
+                        vec![Fetch {
+                            url,
+                            dest: path.clone(),
+                            hash: file.sha1().map_or(Expected::Nothing, Expected::Sha1),
+                            size: Some(file.file_length),
+                        }],
+                        task,
+                        "Downloading the pack",
+                    )
                     .await?;
                 let origin = PackOrigin {
                     source,
@@ -705,13 +719,13 @@ impl Core {
                 .collect();
             let fetched = self
                 .net
-                .fetch_all(fetches, |done, total| {
-                    task.progress(done, total, "Downloading pack files")
-                })
+                .fetch_all(fetches, task, "Downloading pack files")
                 .await;
             match fetched {
                 Ok(()) => break,
-                Err(error) if place + 1 == places => return Err(error),
+                Err(error) if place + 1 == places || matches!(error, Error::Cancelled) => {
+                    return Err(error);
+                }
                 Err(error) => tracing::warn!(%error, "trying a pack's other download addresses"),
             }
         }
@@ -881,9 +895,7 @@ impl Core {
             known.then_some((Kept::CurseForge(file.id), dest.as_path()))
         }))?;
         self.net
-            .fetch_all(fetches, |done, total| {
-                task.progress(done, total, "Downloading pack files")
-            })
+            .fetch_all(fetches, task, "Downloading pack files")
             .await?;
 
         task.progress(0, 1, "Storing pack files");
@@ -1039,9 +1051,7 @@ impl Core {
             }
         }
         self.net
-            .fetch_all(fetches, |done, total| {
-                task.progress(done, total, "Downloading pack files")
-            })
+            .fetch_all(fetches, task, "Downloading pack files")
             .await?;
 
         task.progress(0, 1, "Storing pack files");
@@ -1117,11 +1127,12 @@ impl Core {
             })
             .collect();
         self.net
-            .fetch_all(fetches, |done, total| {
-                task.progress(done, total, "Downloading pack files")
-            })
+            .fetch_all(fetches, task, "Downloading pack files")
             .await
             .map_err(|error| {
+                if matches!(error, Error::Cancelled) {
+                    return error;
+                }
                 let first = plan.archives.first().map_or("", |file| file.url.as_str());
                 technic::unreachable_pack(&title, first, error)
             })?;
@@ -1301,9 +1312,7 @@ impl Core {
             })
             .collect();
         self.net
-            .fetch_all(fetches, |done, total| {
-                task.progress(done, total, "Downloading pack files")
-            })
+            .fetch_all(fetches, task, "Downloading pack files")
             .await?;
 
         task.progress(0, 1, "Storing pack files");
@@ -1533,6 +1542,10 @@ impl Core {
     /// The store project an instance's modpack came from, as `source:id`.
     pub fn pack_project(&self, id: &str) -> Option<String> {
         let origin = self.pack_state(id)?.origin;
+        // A player's shared instance has no page to go to.
+        if origin.source == ContentSource::Shared {
+            return None;
+        }
         let source = serde_json::to_value(origin.source).ok()?;
         Some(format!("{}:{}", source.as_str()?, origin.project))
     }
@@ -1548,6 +1561,18 @@ impl Core {
         };
         let origin = &state.origin;
         let latest = match origin.source {
+            ContentSource::Shared => {
+                // Signed out, or not shared any more. The Share page says which.
+                let newest = match self.shared_file(&origin.project).await {
+                    Ok(file) => file.revision,
+                    Err(Error::Auth(_) | Error::Other(_)) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                if newest.to_string() == origin.version_id {
+                    return Ok(None);
+                }
+                format!("version {newest}")
+            }
             ContentSource::Modrinth => {
                 let versions = self.pack_versions(&origin.project, None).await?;
                 let Some(newest) = modrinth::pick(&versions) else {
@@ -1669,7 +1694,10 @@ impl Core {
         task: &Task,
     ) -> Result<PackUpdateReport> {
         task.progress(0, 1, "Downloading the new version");
-        let (tree, origin) = if state.origin.source == ContentSource::Ftb {
+        let (tree, origin) = if state.origin.source == ContentSource::Shared {
+            let (tree, origin, _) = self.hosted_tree(&state.origin.project, task).await?;
+            (tree, origin)
+        } else if state.origin.source == ContentSource::Ftb {
             let (tree, origin, _) = self.ftb_tree(&state.origin.project, task).await?;
             (tree, origin)
         } else if state.origin.source == ContentSource::AtLauncher {
@@ -1680,7 +1708,13 @@ impl Core {
             (tree, origin)
         } else {
             let (path, origin, _) = self
-                .download_pack(state.origin.source, &state.origin.project, None, version)
+                .download_pack(
+                    state.origin.source,
+                    &state.origin.project,
+                    None,
+                    version,
+                    task,
+                )
                 .await?;
             let tree = self.read_pack(&path, task).await;
             discard_download(&path);
@@ -2162,11 +2196,19 @@ fn discard_download(pack: &Path) {
 
 /// Clears scratch folders left by a launcher that was closed mid-install.
 /// Only old ones, since another install may be using a new one right now.
+///
+/// Downloads that were interrupted are kept a little longer, because trying again
+/// carries on from them.
 pub(crate) fn tidy_staging(cache: &Path) {
-    let Ok(entries) = fs::read_dir(cache.join("staging")) else {
+    remove_older(&cache.join("staging"), 1);
+    remove_older(&cache.join(crate::net::KEPT), 3);
+}
+
+fn remove_older(folder: &Path, days: u64) {
+    let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
-    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    let day = std::time::Duration::from_secs(days * 24 * 60 * 60);
     for entry in entries.filter_map(|entry| entry.ok()) {
         let old = entry
             .metadata()
@@ -2175,7 +2217,12 @@ pub(crate) fn tidy_staging(cache: &Path) {
             .and_then(|at| at.elapsed().ok())
             .is_some_and(|age| age > day);
         if old {
-            let _ = fs::remove_dir_all(entry.path());
+            let path = entry.path();
+            let _ = if path.is_dir() {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            };
         }
     }
 }
@@ -2257,16 +2304,29 @@ mod tests {
     async fn live_an_exact_pack_version_is_fetched_for_a_server() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::new(dir.path(), crate::event::silent()).unwrap();
+        let task = Task::start(&core.events, "test");
         let (path, origin, _) = core
-            .download_pack(ContentSource::Modrinth, "OgcNPs6n", None, Some("GDELFL7Y"))
+            .download_pack(
+                ContentSource::Modrinth,
+                "OgcNPs6n",
+                None,
+                Some("GDELFL7Y"),
+                &task,
+            )
             .await
             .unwrap();
         assert_eq!(origin.version_id, "GDELFL7Y");
         assert!(path.is_file());
         assert!(
-            core.download_pack(ContentSource::Modrinth, "AANobbMI", None, Some("GDELFL7Y"))
-                .await
-                .is_err(),
+            core.download_pack(
+                ContentSource::Modrinth,
+                "AANobbMI",
+                None,
+                Some("GDELFL7Y"),
+                &task
+            )
+            .await
+            .is_err(),
             "a version from another project was accepted"
         );
     }

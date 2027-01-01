@@ -30,6 +30,9 @@ pub enum Error {
     Auth(String),
     #[error("sign in with an account that owns Minecraft before playing")]
     SignInRequired,
+    /// The player stopped it, so there's nothing to report.
+    #[error("cancelled")]
+    Cancelled,
     #[error("{0}")]
     Other(String),
 }
@@ -49,6 +52,7 @@ impl Error {
             Error::NotOwned => "not_owned",
             Error::Auth(_) => "auth",
             Error::SignInRequired => "sign_in_required",
+            Error::Cancelled => "cancelled",
             Error::Other(_) => "other",
         }
     }

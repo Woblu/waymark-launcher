@@ -265,7 +265,7 @@ mod hidden {
     use crate::Core;
     use crate::auth::Session;
     use crate::crash::CrashMod;
-    use crate::error::Result;
+    use crate::error::{Error, Result};
     use crate::event::Task;
     use crate::instance::Instance;
     use crate::lock::Lockfile;
@@ -292,6 +292,11 @@ mod hidden {
             instance: &Instance,
             session: Session,
         ) -> Result<CrashSearch> {
+            if self.sandbox_for(instance)?.is_some() {
+                return Err(Error::Other(
+                    "Finding a crash starts the mods outside the sandbox. Turn the sandbox off for this instance first.".into(),
+                ));
+            }
             let task = Task::start(
                 &self.events,
                 format!("Finding what crashes {}", instance.name),

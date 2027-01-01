@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::content::{
-    ContentHit, ContentKind, ContentPage, ContentSource, SearchCategory, SearchQuery, Sort,
+    ContentHit, ContentKind, ContentPage, ContentSource, RunsOn, SearchCategory, SearchQuery, Sort,
 };
 use crate::error::Result;
 use crate::lock::LoaderKind;
@@ -287,42 +287,85 @@ pub async fn categories(net: &Net, kind: ContentKind) -> Result<Vec<SearchCatego
         kind_facet(kind)
     };
     let tags: Vec<CategoryTag> = net.json(&format!("{API}/tag/category")).await?;
-    Ok(tags
+    // What a shader pack runs on is a loader here, which a search takes as a category.
+    let runs_on = ["iris", "optifine", "canvas", "vanilla"]
+        .into_iter()
+        .filter(|_| kind == ContentKind::Shader)
+        .map(|name| SearchCategory {
+            id: name.to_string(),
+            name: name.to_string(),
+            group: "loader".to_string(),
+        });
+    let listed = tags
         .into_iter()
         .filter(|tag| tag.project_type == wanted)
         .map(|tag| SearchCategory {
             id: tag.name.clone(),
             name: tag.name,
             group: tag.header,
-        })
-        .collect())
+        });
+    Ok(runs_on.chain(listed).collect())
+}
+
+/// The most projects one search leaves out by id, so its address stays a length
+/// every server on the way accepts.
+const MOST_HIDDEN: usize = 120;
+
+/// What a search is narrowed to: every group has to match, by any one of its parts.
+fn facets(query: &SearchQuery) -> serde_json::Value {
+    let mut groups = vec![vec![format!("project_type:{}", kind_facet(query.kind))]];
+    let any = |name: &str, values: &[String]| -> Vec<String> {
+        values
+            .iter()
+            .map(|value| format!("{name}:{value}"))
+            .collect()
+    };
+    groups.push(any("versions", &query.versions));
+    for category in &query.categories {
+        groups.push(vec![format!("categories:{category}")]);
+    }
+    for category in &query.excluded {
+        groups.push(vec![format!("categories!={category}")]);
+    }
+    if matches!(query.kind, ContentKind::Mod | ContentKind::Modpack) {
+        let mut names: Vec<String> = query
+            .loaders
+            .iter()
+            .flat_map(|loader| loader_filter(*loader))
+            .map(|name| format!("categories:{name}"))
+            .collect();
+        names.sort();
+        names.dedup();
+        groups.push(names);
+        let sides = match query.side {
+            Some(RunsOn::Client) => Some(("client_side", "server_side")),
+            Some(RunsOn::Server) => Some(("server_side", "client_side")),
+            None => None,
+        };
+        if let Some((here, there)) = sides {
+            let either =
+                |side: &str, needs: [&str; 2]| needs.map(|need| format!("{side}:{need}")).to_vec();
+            groups.push(either(here, ["required", "optional"]));
+            groups.push(either(there, ["optional", "unsupported"]));
+        }
+    }
+    if query.open_source {
+        groups.push(vec!["open_source:true".to_string()]);
+    }
+    for id in query.hidden.iter().take(MOST_HIDDEN) {
+        groups.push(vec![format!("project_id!={id}")]);
+    }
+    groups.retain(|group| !group.is_empty());
+    json!(groups)
 }
 
 pub async fn search(net: &Net, query: &SearchQuery) -> Result<ContentPage> {
-    let mut facets = vec![json!([format!("project_type:{}", kind_facet(query.kind))])];
-    if let Some(minecraft) = &query.minecraft {
-        facets.push(json!([format!("versions:{minecraft}")]));
-    }
-    for category in &query.categories {
-        facets.push(json!([format!("categories:{category}")]));
-    }
-    if matches!(query.kind, ContentKind::Mod | ContentKind::Modpack)
-        && let Some(loader) = query.loader
-    {
-        let names: Vec<String> = loader_filter(loader)
-            .iter()
-            .map(|l| format!("categories:{l}"))
-            .collect();
-        if !names.is_empty() {
-            facets.push(json!(names));
-        }
-    }
     let response: SearchResponse = net
         .client()
         .get(format!("{API}/search"))
         .query(&[
             ("query", query.text.as_str()),
-            ("facets", &json!(facets).to_string()),
+            ("facets", &facets(query).to_string()),
             ("index", sort_index(query.sort, &query.text)),
             ("offset", &query.offset.to_string()),
             ("limit", &query.limit.clamp(1, 100).to_string()),
@@ -568,6 +611,40 @@ pub fn pick(versions: &[Version]) -> Option<&Version> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_narrows_to_every_group_by_any_of_its_parts() {
+        let mut query = SearchQuery::new(ContentKind::Mod, "", 24);
+        assert_eq!(facets(&query), json!([["project_type:mod"]]));
+
+        query.versions = vec!["1.21.4".into(), "1.21.5".into()];
+        query.loaders = vec![LoaderKind::Quilt, LoaderKind::Fabric];
+        query.categories = vec!["magic".into(), "mobs".into()];
+        query.excluded = vec!["library".into()];
+        query.side = Some(RunsOn::Client);
+        query.open_source = true;
+        query.hidden = vec!["AANobbMI".into()];
+        assert_eq!(
+            facets(&query),
+            json!([
+                ["project_type:mod"],
+                ["versions:1.21.4", "versions:1.21.5"],
+                ["categories:magic"],
+                ["categories:mobs"],
+                ["categories!=library"],
+                ["categories:fabric", "categories:quilt"],
+                ["client_side:required", "client_side:optional"],
+                ["server_side:optional", "server_side:unsupported"],
+                ["open_source:true"],
+                ["project_id!=AANobbMI"]
+            ])
+        );
+
+        // A resource pack has no loader or side to narrow by.
+        query.kind = ContentKind::ResourcePack;
+        let text = facets(&query).to_string();
+        assert!(!text.contains("fabric") && !text.contains("side"), "{text}");
+    }
 
     fn version(id: &str, kind: &str) -> Version {
         Version {

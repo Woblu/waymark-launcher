@@ -21,13 +21,13 @@ use crate::error::Result;
 use crate::instance::Instance;
 use crate::worlds::{ServerFields, add_missing_servers, carry_over, read_servers, write_servers};
 
-const OPTIONS: &str = "options.txt";
+pub(crate) const OPTIONS: &str = "options.txt";
 const SERVERS: &str = "servers.dat";
 /// What an instance was given at launch, kept beside its waymarks.
 const GIVEN: &str = ".waymarks/shared-settings.json";
 
 /// The data version Minecraft upgrades the file from. Each instance keeps its own.
-const NEVER: [&str; 1] = ["version"];
+pub(crate) const NEVER: [&str; 1] = ["version"];
 /// Not shared unless the player chooses: they belong to one pack or one moment.
 pub const NOT_BY_DEFAULT: [&str; 4] = [
     "resourcePacks",
@@ -104,7 +104,7 @@ pub fn shared(key: &str, settings: &Settings) -> bool {
 }
 
 /// `key:value` lines, split at the first colon, in the order they appear.
-fn parse(text: &str) -> Vec<(String, String)> {
+pub(crate) fn parse(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|line| line.split_once(':'))
         .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -114,7 +114,11 @@ fn parse(text: &str) -> Vec<(String, String)> {
 /// Puts `wanted` into an options file and leaves every other line as it was. A new
 /// file starts with the data version the values were saved under, because without
 /// one Minecraft would try to upgrade them from the oldest format and fail.
-fn apply(text: Option<&str>, wanted: &BTreeMap<String, String>, version: Option<&str>) -> String {
+pub(crate) fn apply(
+    text: Option<&str>,
+    wanted: &BTreeMap<String, String>,
+    version: Option<&str>,
+) -> String {
     let mut out = Vec::new();
     let mut placed = Vec::new();
     match text {
@@ -165,10 +169,10 @@ fn digest(bytes: &[u8]) -> String {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct SharedOptions {
+pub(crate) struct SharedOptions {
     /// The data version the latest values were saved under.
-    version: Option<String>,
-    values: BTreeMap<String, String>,
+    pub(crate) version: Option<String>,
+    pub(crate) values: BTreeMap<String, String>,
     /// The instance the set started from, to tell the player.
     from: Option<String>,
 }
@@ -215,7 +219,7 @@ impl Core {
         serde_json::from_slice(&text).ok()
     }
 
-    fn write_shared(&self, family: Family, shared: &SharedOptions) -> Result<()> {
+    pub(crate) fn write_shared(&self, family: Family, shared: &SharedOptions) -> Result<()> {
         let path = self.shared_dir().join(family.file());
         crate::atomic::write(&path, &serde_json::to_vec_pretty(shared)?)?;
         Ok(())
@@ -232,7 +236,11 @@ impl Core {
 
     /// The shared set for a family. The first time it's needed it starts from the
     /// most recently played instance that has settings of its own.
-    fn shared_options(&self, family: Family, settings: &Settings) -> Result<SharedOptions> {
+    pub(crate) fn shared_options(
+        &self,
+        family: Family,
+        settings: &Settings,
+    ) -> Result<SharedOptions> {
         if let Some(found) = self.read_shared(family) {
             return Ok(found);
         }
@@ -282,7 +290,7 @@ impl Core {
         Ok(None)
     }
 
-    fn takes_part(&self, instance: &Instance, settings: &Settings) -> bool {
+    pub(crate) fn takes_part(&self, instance: &Instance, settings: &Settings) -> bool {
         settings.share_settings
             && !instance.keeps_own_settings
             && crate::sync::family(&instance.minecraft).is_some()

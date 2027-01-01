@@ -1,19 +1,22 @@
 <script lang="ts">
-  import { ChevronsUpDown, Plus, Square } from '@lucide/svelte';
+  import { ChevronsUpDown, Download, Plus, Square } from '@lucide/svelte';
   import { instanceIcon } from '../lib/api';
   import { loaderName } from '../lib/format';
+  import { growthOf } from '../lib/landscape';
   import { app } from '../lib/state.svelte';
   import Art from './Art.svelte';
+  import Downloads from './Downloads.svelte';
   import PlayButton from './PlayButton.svelte';
 
   const task = $derived(app.tasks[0]);
   const percent = $derived(task && task.total > 1 ? Math.min(100, (task.done / task.total) * 100) : null);
+  let showDownloads = $state(false);
   const focused = $derived(app.focused);
   const picture = $derived(focused ? instanceIcon(focused, app.iconTick) : undefined);
   /** Whatever else is running, since the button only speaks for the instance in the bar. */
   const others = $derived(app.library.filter((entry) => entry.running && entry.id !== focused?.id));
 
-  const playing = $derived(app.library.some((entry) => entry.running));
+  const playing = $derived(app.library.some((entry) => entry.running) || !!app.trying?.running);
 
   function choose(event: MouseEvent) {
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -29,7 +32,7 @@
 <footer>
   {#if focused}
     <button class="now" title="Open {focused.name}" onclick={() => app.open(focused.id, app.tab)}>
-      <span class="thumb">{#if picture}<img src={picture} alt="" />{:else}<Art seed={focused.name} width={48} height={48} />{/if}</span>
+      <span class="thumb">{#if picture}<img src={picture} alt="" />{:else}<Art seed={focused.name} width={48} height={48} growth={growthOf(focused)} />{/if}</span>
       <span class="text">
         <span class="name truncate">{focused.name}</span>
         <span class="sub truncate">
@@ -44,11 +47,13 @@
 
   <div class="middle">
     {#if task}
-      <div class="task" aria-live="polite">
+      <button class="task" data-downloads aria-expanded={showDownloads} title="Show downloads" onclick={() => (showDownloads = !showDownloads)}>
         <!-- Pieces apart, so the core's own words and the count are each translated if the catalog knows them. -->
-        <span class="truncate"><span>{task.title}</span>: <span>{task.detail}</span>{percent === null ? '' : ` (${percent.toFixed(0)}%)`} {#if app.tasks.length > 1}<span>{`and ${app.tasks.length - 1} more`}</span>{/if}</span>
+        <span class="truncate"><span>{task.title}</span>: <span>{task.paused ? 'Paused' : task.detail}</span>{percent === null ? '' : ` (${percent.toFixed(0)}%)`} {#if app.tasks.length > 1}<span>{`and ${app.tasks.length - 1} more`}</span>{/if}</span>
         <span class="bar" class:unknown={percent === null}><span style:width="{percent ?? 100}%"></span></span>
-      </div>
+      </button>
+    {:else if app.finishedTasks.length}
+      <button class="past" data-downloads aria-label="Downloads" title="Downloads" aria-expanded={showDownloads} onclick={() => (showDownloads = !showDownloads)}><Download size={17} /></button>
     {/if}
     {#each others as entry (entry.id)}
       <div class="other">
@@ -67,6 +72,8 @@
     <button class="btn primary start" onclick={() => (app.dialog = 'new')}><Plus size={17} /> New instance</button>
   {/if}
 </footer>
+
+{#if showDownloads}<Downloads onclose={() => (showDownloads = false)} />{/if}
 
 <style>
   footer {
@@ -90,7 +97,10 @@
   .swap:hover { color: var(--text); }
 
   .middle { flex: 1; display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-width: 0; padding: 0 12px; }
-  .task { flex: 0 1 380px; display: flex; flex-direction: column; gap: 5px; min-width: 0; color: var(--text-2); font-size: var(--text-xs); }
+  .task { flex: 0 1 380px; display: flex; flex-direction: column; gap: 5px; min-width: 0; color: var(--text-2); font-size: var(--text-xs); text-align: left; }
+  .task:hover { color: var(--text); }
+  .past { flex: none; display: grid; place-items: center; width: 36px; height: 36px; color: var(--text-3); }
+  .past:hover { color: var(--text); }
   .bar { display: block; overflow: hidden; width: 100%; height: 4px; background: var(--control); }
   .bar span { display: block; height: 100%; background: var(--accent); }
   .bar.unknown span { opacity: 0.45; }

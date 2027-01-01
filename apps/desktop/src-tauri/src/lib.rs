@@ -1,7 +1,7 @@
 //! The bridge between the UI and `waymark-core`. Commands stay thin, because
 //! anything worth testing lives in the core.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,10 +21,11 @@ use waymark_core::content::{
 };
 use waymark_core::crash::{CrashMod, CrashReport};
 use waymark_core::diagnostics;
-use waymark_core::event::Event;
+use waymark_core::event::{self, Event, TaskView};
 use waymark_core::export::ServerExport;
 use waymark_core::external::ExternalInstance;
 use waymark_core::find_crash::CrashSearch;
+use waymark_core::game_options::{GameOptions, OptionNames};
 use waymark_core::hosting::HostStatus;
 use waymark_core::instance::{Instance, NewInstance};
 use waymark_core::launch::LaunchCommand;
@@ -33,11 +34,13 @@ use waymark_core::loaders::LoaderVersion;
 use waymark_core::lock::{LoaderKind, LockedMod};
 use waymark_core::logs::LogFile;
 use waymark_core::pack_export::{ListFormat, PackExport, PackFormat};
+use waymark_core::packs::hosted::{SendPreview, SharedPreview};
 use waymark_core::packs::recognise::PackPreview;
 use waymark_core::packs::{ManualFile, PackResult, PackUpdate, PackUpdateReport};
 use waymark_core::paths::Paths;
 use waymark_core::presets::{PresetRequest, PresetResult};
 use waymark_core::projects::{Fit, InstalledPage, ProjectPage, VersionFilter, VersionList};
+use waymark_core::repair::RepairReport;
 use waymark_core::screenshots::Screenshot;
 use waymark_core::server_list::{
     KeptServer, KnownServer, ServerDetails, ServerInstance, ServerPage, ServerQuery,
@@ -45,11 +48,12 @@ use waymark_core::server_list::{
 use waymark_core::share::{ShareCode, SharedResult};
 use waymark_core::shortcut::LAUNCH_FLAG;
 use waymark_core::skins::{MadeCape, SavedSkin, SkinLibrary, SkinProfile, SkinVariant, Wear};
-use waymark_core::social::{FriendOverview, friends_available};
+use waymark_core::social::{FriendOverview, InviteCode, SharedOverview, friends_available};
 use waymark_core::start_check::StartCheck;
 use waymark_core::starters::StarterResult;
-use waymark_core::sync::SharedSettings;
+use waymark_core::sync::{Family, SharedSettings};
 use waymark_core::trash::Trashed;
+use waymark_core::try_mod::Trying;
 use waymark_core::waymarks::{Pending, WaymarkKind, WaymarkSummary};
 use waymark_core::worlds::{Join, RecentWorld, SavedServer, ServerStatus, Worlds};
 use waymark_core::{Core, Error, Settings, curseforge};
@@ -270,6 +274,32 @@ async fn update_instance(
 #[tauri::command]
 async fn delete_instance(launcher: State<'_, Launcher>, id: String) -> Reply<Trashed> {
     off_thread(&launcher, move |core| core.delete_instance(&id)).await
+}
+
+/// Makes an instance with a new world to try one mod in.
+#[tauri::command]
+async fn try_mod(launcher: State<'_, Launcher>, wanted: Trying) -> Reply<Instance> {
+    launcher.core.try_mod(wanted).await
+}
+
+#[tauri::command]
+async fn add_tried(
+    launcher: State<'_, Launcher>,
+    id: String,
+    to: String,
+) -> Reply<Option<WaymarkSummary>> {
+    let _editing = launcher.editing(&to).await;
+    launcher.core.add_tried(&id, &to).await
+}
+
+#[tauri::command]
+async fn keep_try(launcher: State<'_, Launcher>, id: String) -> Reply<Instance> {
+    off_thread(&launcher, move |core| core.keep_try(&id)).await
+}
+
+#[tauri::command]
+async fn toss_try(launcher: State<'_, Launcher>, id: String) -> Reply<Trashed> {
+    off_thread(&launcher, move |core| core.toss_try(&id)).await
 }
 
 #[tauri::command]
@@ -1150,6 +1180,83 @@ async fn friend_drop_share(launcher: State<'_, Launcher>, share: String) -> Repl
     launcher.core.friend_drop_share(&share).await
 }
 
+#[tauri::command]
+async fn shared_overview(launcher: State<'_, Launcher>) -> Reply<SharedOverview> {
+    launcher.core.shared_overview().await
+}
+
+#[tauri::command]
+async fn send_preview(launcher: State<'_, Launcher>, id: String) -> Reply<SendPreview> {
+    launcher.core.send_preview(&id).await
+}
+
+#[tauri::command]
+async fn send_shared(
+    launcher: State<'_, Launcher>,
+    id: String,
+    left_out: Vec<String>,
+) -> Reply<u32> {
+    let _editing = launcher.editing(&id).await;
+    launcher.core.send_shared(&id, left_out).await
+}
+
+#[tauri::command]
+async fn stop_sharing(launcher: State<'_, Launcher>, shared: String) -> Reply<()> {
+    launcher.core.stop_sharing(&shared).await
+}
+
+#[tauri::command]
+async fn share_invite(launcher: State<'_, Launcher>, shared: String, friend: String) -> Reply<()> {
+    launcher.core.share_invite(&shared, &friend).await
+}
+
+#[tauri::command]
+async fn share_remove(launcher: State<'_, Launcher>, shared: String, member: String) -> Reply<()> {
+    launcher.core.share_remove(&shared, &member).await
+}
+
+#[tauri::command]
+async fn share_make_code(
+    launcher: State<'_, Launcher>,
+    shared: String,
+    days: u32,
+    uses: u32,
+) -> Reply<InviteCode> {
+    launcher.core.share_make_code(&shared, days, uses).await
+}
+
+#[tauri::command]
+async fn share_use_code(launcher: State<'_, Launcher>, code: String) -> Reply<String> {
+    launcher.core.share_use_code(&code).await
+}
+
+#[tauri::command]
+async fn share_report(launcher: State<'_, Launcher>, shared: String, why: String) -> Reply<()> {
+    launcher.core.share_report(&shared, &why).await
+}
+
+#[tauri::command]
+async fn shared_preview(
+    launcher: State<'_, Launcher>,
+    shared: String,
+    instance: Option<String>,
+) -> Reply<SharedPreview> {
+    launcher
+        .core
+        .shared_preview(&shared, instance.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn install_shared(launcher: State<'_, Launcher>, shared: String) -> Reply<PackResult> {
+    launcher.core.install_shared(&shared).await
+}
+
+#[tauri::command]
+async fn leave_shared(launcher: State<'_, Launcher>, shared: String) -> Reply<()> {
+    launcher.core.leave_shared(&shared).await
+}
+
 /// Tells friends this player is around for as long as the app runs.
 fn watch_friends(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
@@ -1180,6 +1287,45 @@ async fn add_starters(launcher: State<'_, Launcher>, id: String) -> Reply<Starte
 #[tauri::command]
 async fn shared_settings(launcher: State<'_, Launcher>) -> Reply<SharedSettings> {
     off_thread(&launcher, |core| core.shared_settings()).await
+}
+
+#[tauri::command]
+async fn game_options(launcher: State<'_, Launcher>, id: String) -> Reply<GameOptions> {
+    off_thread(&launcher, move |core| core.game_options(&id)).await
+}
+
+#[tauri::command]
+async fn set_game_options(
+    launcher: State<'_, Launcher>,
+    id: String,
+    changes: BTreeMap<String, String>,
+) -> Reply<()> {
+    off_thread(&launcher, move |core| core.set_game_options(&id, &changes)).await
+}
+
+#[tauri::command]
+async fn set_shared_options(
+    launcher: State<'_, Launcher>,
+    family: Family,
+    changes: BTreeMap<String, String>,
+) -> Reply<()> {
+    off_thread(&launcher, move |core| {
+        core.set_shared_options(family, &changes)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn option_names(
+    launcher: State<'_, Launcher>,
+    id: Option<String>,
+    family: Option<Family>,
+    language: String,
+) -> Reply<OptionNames> {
+    off_thread(&launcher, move |core| {
+        core.option_names(id.as_deref(), family, &language)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1219,6 +1365,12 @@ async fn keep_server(
     keep: bool,
 ) -> Reply<Vec<KeptServer>> {
     off_thread(&launcher, move |core| core.keep_server(server, keep)).await
+}
+
+/// Why the sandbox can't be used on this computer, if it can't.
+#[tauri::command]
+async fn sandbox_problem(launcher: State<'_, Launcher>) -> Reply<Option<String>> {
+    Ok(launcher.core.sandbox_problem().await)
 }
 
 #[tauri::command]
@@ -1322,6 +1474,27 @@ async fn wear_cape(launcher: State<'_, Launcher>, cape: Option<String>) -> Reply
 }
 
 #[tauri::command]
+async fn save_edited_screenshot(
+    launcher: State<'_, Launcher>,
+    id: String,
+    file: String,
+    png: String,
+) -> Reply<String> {
+    off_thread(&launcher, move |core| {
+        core.save_edited_screenshot(&id, &file, &png)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_picture(launcher: State<'_, Launcher>, target: PathBuf, png: String) -> Reply<()> {
+    off_thread(&launcher, move |_| {
+        waymark_core::screenshots::save_picture(&target, &png)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn made_capes(launcher: State<'_, Launcher>) -> Reply<Vec<MadeCape>> {
     off_thread(&launcher, |core| core.made_capes()).await
 }
@@ -1372,6 +1545,28 @@ async fn restore_trashed(launcher: State<'_, Launcher>, id: String) -> Reply<Tra
 #[tauri::command]
 async fn erase_trashed(launcher: State<'_, Launcher>, id: String) -> Reply<()> {
     off_thread(&launcher, move |core| core.erase_trashed(&id)).await
+}
+
+#[tauri::command]
+fn tasks() -> Vec<TaskView> {
+    event::tasks()
+}
+
+#[tauri::command]
+fn pause_task(id: String, paused: bool) -> bool {
+    event::pause_task(&id, paused)
+}
+
+#[tauri::command]
+fn cancel_task(id: String) -> bool {
+    event::cancel_task(&id)
+}
+
+#[tauri::command]
+async fn repair(launcher: State<'_, Launcher>, id: String) -> Reply<RepairReport> {
+    let _editing = launcher.editing(&id).await;
+    launcher.core.cancel_check(&id).await;
+    launcher.core.repair(&id).await
 }
 
 #[tauri::command]
@@ -1522,6 +1717,10 @@ pub fn run() {
             create_instance,
             update_instance,
             delete_instance,
+            try_mod,
+            add_tried,
+            keep_try,
+            toss_try,
             game_directory,
             instance_content,
             installed_projects,
@@ -1613,6 +1812,10 @@ pub fn run() {
             install_share,
             add_starters,
             shared_settings,
+            game_options,
+            set_game_options,
+            set_shared_options,
+            option_names,
             share_settings_from,
             public_servers,
             server_categories,
@@ -1622,6 +1825,7 @@ pub fn run() {
             keep_server,
             known_servers,
             discord_available,
+            sandbox_problem,
             friends_open,
             friend_account,
             friend_sign_in,
@@ -1640,6 +1844,18 @@ pub fn run() {
             friend_join,
             open_host_to_friends,
             friend_drop_share,
+            shared_overview,
+            send_preview,
+            send_shared,
+            stop_sharing,
+            share_invite,
+            share_remove,
+            share_make_code,
+            share_use_code,
+            share_report,
+            shared_preview,
+            install_shared,
+            leave_shared,
             host_status,
             prepare_host,
             accept_eula,
@@ -1656,6 +1872,8 @@ pub fn run() {
             skin_profile,
             wear_skin,
             wear_cape,
+            save_edited_screenshot,
+            save_picture,
             made_capes,
             make_cape,
             remove_made_cape,
@@ -1666,6 +1884,10 @@ pub fn run() {
             restore_trashed,
             erase_trashed,
             reclaim_space,
+            tasks,
+            pause_task,
+            cancel_task,
+            repair,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Waymark Launcher");

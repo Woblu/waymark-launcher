@@ -26,7 +26,7 @@
 
     <main class="wrap page">
       <h1>Privacy policy</h1>
-      <p class="muted">Last updated 30 December 2026.</p>
+      <p class="muted">Last updated 31 December 2026.</p>
 
       <h2>In short</h2>
       <p>Waymark Launcher has no analytics, no ads and no tracking, and it doesn't send anything about you or your computer to us. It connects to the services on this page to do what you ask, and it checks for new versions of itself, which you can turn off.</p>
@@ -36,7 +36,7 @@
       <p>Twenty seconds after it starts, and every six hours after that, Waymark Launcher asks <code>waymark-launcher.vercel.app</code> for the newest version, which points to the release on GitHub. If you turned on <strong>Get beta versions early</strong>, it asks GitHub's API for the list of releases instead. Neither request carries an account or an identifier. <strong>Keep Waymark Launcher up to date</strong> in Settings turns both off. See <a href="https://vercel.com/legal/privacy-policy">Vercel's privacy policy</a> and <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's</a>.</p>
 
       <h2>Signing in to Minecraft</h2>
-      <p>Waymark Launcher talks to Microsoft, Xbox Live and Mojang to confirm you own the game when you sign in, when you play, when you change your skin, when it checks that the game still starts after an update, and when it looks for the mod behind a crash. Your Microsoft password is typed on Microsoft's own page, never in Waymark Launcher. Waymark Launcher keeps your Minecraft username, account id and skin address on your computer, and a sign-in token in your system's keychain. See <a href="https://privacy.microsoft.com/privacystatement">Microsoft's privacy statement</a>.</p>
+      <p>Waymark Launcher talks to Microsoft, Xbox Live and Mojang to confirm you own the game when you sign in, when you play, when you change your skin, when it checks that the game still starts after an update, and when it looks for the mod behind a crash. Your Microsoft password is typed on Microsoft's own page, never in Waymark Launcher. Waymark Launcher keeps your Minecraft username, account id and skin address on your computer, and a sign-in token in your system's keychain. See <a href="https://privacy.microsoft.com/privacystatement">Microsoft's privacy statement</a>. If you turn on the sandbox, the game gets a stand-in for that sign-in, and Waymark Launcher passes joining a server on to Mojang itself.</p>
 
       <h2>Downloading the game, mods and packs</h2>
       <p>The game, Java and the default skins come from Mojang. Mods, packs, shaders and resource packs come from the store you choose: <a href="https://modrinth.com/legal/privacy">Modrinth</a>, <a href="https://www.overwolf.com/legal/privacy/">CurseForge</a>, <a href="https://www.feed-the-beast.com/policies/privacy-notice">Feed The Beast</a>, <a href="https://atlauncher.com/privacy-policy">ATLauncher</a> or Technic. Those stores see your searches. Modrinth packs can also name files on GitHub or GitLab, which their format allows. Technic packs download from wherever their author put them, often Dropbox.</p>
@@ -51,7 +51,9 @@
       <p>Friends are optional and off until you make a Waymark Launcher account. That account is a username and a password with no email address, kept on a database run by <a href="https://supabase.com/privacy">Supabase</a>. It stores your username, a hash of your password, your friends list, anything a friend sends you, when you were last online and the name of the instance you're playing.</p>
       <p>To limit sign-ups to five an hour from one internet address, the server keeps a keyed hash of the address each new account came from. The key is secret, so the hash can't be turned back into the address. A hash is deleted at the first sign-up after it turns a day old.</p>
       <p>If you host a server and turn on <strong>Let friends join</strong>, Waymark Launcher asks your router to open the server's port while it runs, and your friends can see your internet address and your instance's setup. Turning it off, or stopping the server, takes that back.</p>
-      <p>You can hide your status, block people, or delete the account and everything above from the app.</p>
+      <p>If you share an instance from its <strong>Share</strong> page, Waymark Launcher uploads a list of its mods, its icon, the mods in it that aren't on Modrinth or CurseForge, and the settings files you left ticked. Only you and the players you let in can download them. When you send a new version the old one is deleted, and all of it is deleted when you stop sharing or delete your account. The server also keeps who you let in, and for up to a day, when you sent versions and tried invite codes.</p>
+      <p>If you report a shared instance, what you wrote is kept with which accounts it's about, so it can be looked into. Deleting your account takes your name off it.</p>
+      <p>You can hide your status, block people, or delete the account and everything above except reports from the app.</p>
 
       <h2>Discord</h2>
       <p>Discord rich presence is off until you turn on <strong>Show what you're playing on your Discord profile</strong> in Settings. Then, while a game runs, Waymark Launcher tells the Discord app on your computer the instance's name, its Minecraft version and loader, and the server's name when you joined it from the server list. Discord shows that on your profile. A private server's address is left out. See <a href="https://discord.com/privacy">Discord's privacy policy</a>.</p>

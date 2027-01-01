@@ -109,7 +109,7 @@ fn encode(shared: &SharedInstance) -> Result<String> {
 }
 
 /// Ids are checked because they end up in web addresses.
-fn plain(text: &str) -> bool {
+pub(crate) fn plain(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAX_NAME
         && text

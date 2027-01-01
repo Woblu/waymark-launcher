@@ -9,6 +9,7 @@ use crate::error::{Error, Result};
 use crate::event::Task;
 use crate::external::copy_game_dir;
 use crate::lock::{LOCK_FILE, Loader, LoaderKind, Lockfile};
+use crate::packs::hosted::SharedRole;
 use crate::waymarks::{Trail, WaymarkKind};
 
 pub(crate) const INSTANCE_FILE: &str = "instance.toml";
@@ -16,7 +17,7 @@ pub(crate) const INSTANCE_FILE: &str = "instance.toml";
 pub const ICON_FILE: &str = "icon.png";
 /// What `icon` holds when that picture is in use, since it isn't a web address.
 pub const CUSTOM_ICON: &str = "custom";
-const MAX_ICON_BYTES: u64 = 5 << 20;
+pub(crate) const MAX_ICON_BYTES: u64 = 5 << 20;
 /// What a copy leaves behind: it's a fresh start, not a second history.
 const NOT_COPIED: [&str; 5] = [
     "logs",
@@ -45,6 +46,9 @@ pub struct Instance {
     pub last_played: Option<OffsetDateTime>,
     #[serde(default)]
     pub playtime_secs: u64,
+    /// Someone beat the ender dragon in one of its worlds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub beat_dragon: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mb: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -69,6 +73,9 @@ pub struct Instance {
     /// The other launcher's folder this was imported from, so it isn't offered again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<std::path::PathBuf>,
+    /// Made to try a mod in, and gone again unless the player keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trying: Option<crate::try_mod::Trying>,
     #[serde(default, flatten)]
     pub options: LaunchOptions,
 }
@@ -105,6 +112,9 @@ pub struct LaunchOptions {
     pub wrapper: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_exit: Option<String>,
+    /// Instead of the launcher's own setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<crate::sandbox::SandboxSettings>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -235,7 +245,11 @@ impl Core {
         }
     }
 
-    async fn build_instance(&self, request: &NewInstance, task: &Task) -> Result<Instance> {
+    pub(crate) async fn build_instance(
+        &self,
+        request: &NewInstance,
+        task: &Task,
+    ) -> Result<Instance> {
         let loader_version = match (request.loader, &request.loader_version) {
             (LoaderKind::Vanilla, _) => None,
             (_, Some(version)) => Some(version.clone()),
@@ -291,6 +305,7 @@ impl Core {
             created_at: OffsetDateTime::now_utc(),
             last_played: None,
             playtime_secs: 0,
+            beat_dragon: false,
             memory_mb: None,
             jvm_args: Vec::new(),
             java_path: None,
@@ -301,6 +316,7 @@ impl Core {
             keeps_own_settings: false,
             server: None,
             imported_from: None,
+            trying: None,
             options: LaunchOptions::default(),
         };
         Lockfile::new(minecraft, loader).save(&dir)?;
@@ -355,7 +371,14 @@ impl Core {
             false,
             task,
         )?;
+        // A copy of a friend's shared instance is the player's own from here on.
+        let theirs = self
+            .shared_link(&source.id)
+            .is_some_and(|link| link.role == SharedRole::Member);
         for file in [LOCK_FILE, ICON_FILE, crate::packs::PACK_STATE] {
+            if theirs && file == crate::packs::PACK_STATE {
+                continue;
+            }
             if from.join(file).is_file() {
                 if let Some(parent) = to.join(file).parent() {
                     fs::create_dir_all(parent)?;

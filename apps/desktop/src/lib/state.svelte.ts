@@ -1,9 +1,12 @@
 import { api, iconUrl, inTauri, onCoreEvent, onFileDrop, onGameLog, onLaunchRequest, onUpdateReady, openFolder } from './api';
-import type { Account, ApiError, ContentKind, ContentSource, CoreEvent, CrashReport, CrashSearch, FriendOverview, Join, LibraryEntry, LoaderKind, LockedMod, PackResult, ProjectTarget, Starter, Waymark } from './api';
+import type { Account, ApiError, ContentKind, ContentSource, CoreEvent, CrashReport, CrashSearch, FriendOverview, GameVersion, Join, LibraryEntry, LoaderKind, LockedMod, PackResult, PackUpdateReport, ProjectTarget, SharedOverview, Starter, TaskView, Trying, Waymark } from './api';
 import { asSentence, explain, report } from './errors';
 import type { Explained } from './errors';
+import { FIRST_YEAR, versionName } from './time-machine';
 
 const FRIENDS_EVERY = 60000;
+/** How long Play waits to hear about an update to a shared instance. */
+const SHARED_WAIT = 2500;
 
 /** The list kept for every version, next to each version's own. */
 export const EVERY_VERSION = '*';
@@ -23,15 +26,43 @@ export function startersFor(lists: Record<string, Starter[]> | undefined, minecr
   return chosen;
 }
 
-export type View = 'library' | 'discover' | 'servers' | 'skins' | 'screenshots' | 'friends' | 'settings';
-export type InstanceTab = 'mods' | 'resourcepacks' | 'shaders' | 'worlds' | 'trail' | 'logs' | 'server' | 'settings';
+export type View = 'library' | 'discover' | 'servers' | 'skins' | 'screenshots' | 'friends' | 'settings' | 'timemachine';
+export type InstanceTab = 'mods' | 'resourcepacks' | 'shaders' | 'worlds' | 'trail' | 'logs' | 'share' | 'server' | 'settings';
 
-export interface TaskState {
+/** A new version of a shared instance. `play` means the player pressed Play to get here. */
+export interface SharedUpdate { instance: string; play: boolean; join?: Join }
+
+export interface TaskState extends TaskView {
+  /** Bytes a second, once there's enough to tell. */
+  rate: number | null;
+  /** When and where the rate was last worked out. */
+  sample: { at: number; done: number; total: number } | null;
+}
+
+export interface FinishedTask {
   id: string;
   title: string;
-  done: number;
-  total: number;
-  detail: string;
+  result: 'done' | 'failed' | 'cancelled';
+  at: string;
+  message?: string;
+}
+
+const FINISHED_KEPT = 20;
+const starting = (task: Partial<TaskView> & { id: string; title: string }): TaskState => ({ done: 0, total: 0, detail: 'Starting', downloading: false, paused: false, rate: null, sample: null, ...task });
+
+/** Averages the speed over about a second, so it can be read. */
+function measure(task: TaskState, now: number) {
+  const last = task.sample;
+  if (!task.downloading || !last || last.total !== task.total || task.done < last.done) {
+    task.rate = null;
+    task.sample = task.downloading ? { at: now, done: task.done, total: task.total } : null;
+    return;
+  }
+  const elapsed = now - last.at;
+  if (elapsed < 500) return;
+  const rate = ((task.done - last.done) * 1000) / elapsed;
+  task.rate = task.rate === null || elapsed > 5000 ? rate : task.rate * 0.6 + rate * 0.4;
+  task.sample = { at: now, done: task.done, total: task.total };
 }
 
 export interface Toast {
@@ -65,7 +96,7 @@ export interface MenuItem {
 }
 
 export interface InstanceDialog {
-  kind: 'copy' | 'group' | 'export' | 'share';
+  kind: 'copy' | 'group' | 'export' | 'share' | 'landscape';
   id: string;
 }
 
@@ -116,8 +147,20 @@ class AppState {
   installed = $state(new Map<string, Set<string>>());
 
   library = $state<LibraryEntry[]>([]);
+  /** The year the time machine is at, kept while the player looks elsewhere. */
+  timeYear = $state(FIRST_YEAR);
+  /** The version the time machine is getting ready. */
+  travelling = $state<string | null>(null);
+  /** The instance a mod is being tried in, which stays out of the library. */
+  trying = $state<LibraryEntry | undefined>(undefined);
+  /** What's being got ready to try. */
+  gettingTry = $state<Trying | null>(null);
+  /** The game for a try is on its way. */
+  startingTry = $state(false);
   accounts = $state<Account[]>([]);
   tasks = $state<TaskState[]>([]);
+  /** What ended since the window opened, newest first. */
+  finishedTasks = $state<FinishedTask[]>([]);
   toasts = $state<Toast[]>([]);
   crash = $state<{ instance: string; report: CrashReport } | null>(null);
   /** Searches for a crashing mod by instance: still going, or what came of it until it's dismissed. */
@@ -159,6 +202,11 @@ class AppState {
   friendsAvailable = $state(false);
   friendAccount = $state<string | null>(null);
   friends = $state<FriendOverview | null>(null);
+  /** Missing while signed out, or while the server can't say. */
+  shared = $state<SharedOverview | null>(null);
+  /** A shared instance the player is looking at before installing it. */
+  sharedOffer = $state<string | null>(null);
+  sharedUpdate = $state<SharedUpdate | null>(null);
 
   /** Log text stays out of reactive state; the tick says when it changed. */
   logs = new Map<string, LogLine[]>();
@@ -191,7 +239,7 @@ class AppState {
 
   /** The instance on screen, if there is one. */
   get current(): LibraryEntry | undefined {
-    return this.library.find((e) => e.id === this.selected);
+    return this.selected ? this.entry(this.selected) : undefined;
   }
 
   /** What the Play bar speaks for: the instance on screen, or else the last one played. */
@@ -217,17 +265,18 @@ class AppState {
   }
 
   get canGoBack(): boolean {
-    return this.pages.length > 0 || (this.view === 'library' && !!this.current) || (this.view === 'discover' && !!this.discoverTarget);
+    return this.pages.length > 0 || this.view === 'timemachine' || (this.view === 'library' && !!this.current) || (this.view === 'discover' && !!this.discoverTarget);
   }
 
   back() {
     if (this.pages.length) this.closeProject();
+    else if (this.view === 'timemachine') this.go('library');
     else if (this.view === 'discover' && this.discoverTarget) this.open(this.discoverTarget, this.tab);
     else this.selected = null;
   }
 
   entry(id: string): LibraryEntry | undefined {
-    return this.library.find((e) => e.id === id);
+    return this.library.find((e) => e.id === id) ?? (this.trying?.id === id ? this.trying : undefined);
   }
 
   get project(): ProjectTarget | undefined {
@@ -351,6 +400,10 @@ class AppState {
 
   async start() {
     onCoreEvent((event) => this.handle(event));
+    // The window closes during play, and a download can go on or wait without it.
+    api.tasks().then((running) => {
+      for (const task of running) if (!this.tasks.some((other) => other.id === task.id)) this.tasks.push(starting(task));
+    }, () => {});
     // Instances can change while Waymark is in the background, for example when
     // a tool's installer adds a pre-launch command, so coming back rereads them.
     window.addEventListener('focus', () => this.refresh().catch(() => {}));
@@ -468,7 +521,7 @@ class AppState {
   /** The window closes during play, so a new one picks up what it missed. */
   private async recover() {
     if (!inTauri) return;
-    for (const entry of this.library.filter((e) => e.running)) {
+    for (const entry of [...this.library, ...(this.trying ? [this.trying] : [])].filter((e) => e.running)) {
       this.logs.set(entry.id, await api.recentLogs(entry.id));
       this.logTick++;
     }
@@ -478,7 +531,8 @@ class AppState {
 
   /** What's waiting for the player, for the number beside Friends. */
   get friendAlerts(): number {
-    return (this.friends?.incoming.length ?? 0) + (this.friends?.shares.length ?? 0);
+    const offers = this.shared?.joined.filter((one) => !one.accepted).length ?? 0;
+    return (this.friends?.incoming.length ?? 0) + (this.friends?.shares.length ?? 0) + offers;
   }
 
   private async watchFriends() {
@@ -493,12 +547,54 @@ class AppState {
   /** A failed refresh keeps what's on screen, because the server may just be away. */
   async loadFriends() {
     if (!this.friendAccount) return;
+    void this.loadShared();
     try {
       this.friends = await api.friendOverview();
       this.reached();
     } catch {
       // The friends server can be away on its own, so this alone doesn't count as offline.
     }
+  }
+
+  async loadShared() {
+    if (!this.friendAccount) return;
+    try {
+      this.shared = await api.sharedOverview();
+    } catch {
+      // The same goes here.
+    }
+  }
+
+  signedOutOfFriends() {
+    this.friendAccount = null;
+    this.friends = null;
+    this.shared = null;
+  }
+
+  /** Whether the owner of a shared instance sent something new. Play doesn't wait long for the answer. */
+  private async hasSharedUpdate(id: string): Promise<boolean> {
+    const entry = this.entry(id);
+    if (entry?.sharing?.role !== 'member' || entry.running || !this.friendAccount || this.offline) return false;
+    const waited = new Promise<null>((done) => setTimeout(() => done(null), SHARED_WAIT));
+    return !!(await Promise.race([api.checkPackUpdate(id).catch(() => null), waited]));
+  }
+
+  /** Says what an update to a pack did, and has it checked unless the game is about to start anyway. */
+  async packUpdated(id: string, report: PackUpdateReport, checked = true) {
+    const notes = [
+      report.kept.length ? `Kept ${report.kept.length} of your changes.` : '',
+      report.stayedRemoved.length ? `${report.stayedRemoved.length} files you removed stayed out.` : '',
+      report.minecraftChanged ? 'Minecraft changed version, so check that your own mods still fit.' : '',
+      'You can undo this from Waymarks.',
+    ];
+    // One sentence a line, so each is translated on its own.
+    this.changed(id, `Updated to ${report.version}`, notes.filter(Boolean).join('\n'));
+    this.contentTick++;
+    // Files still to be fetched by hand would stop the game, and the check would undo the update.
+    const check = report.manual.length || !checked ? undefined : () => void this.checkUpdate(id);
+    if (report.unverified.length) this.unverified = { instance: id, name: this.entry(id)?.name ?? '', files: report.unverified, updated: true, then: check };
+    else check?.();
+    await this.refresh();
   }
 
   /** Rust does the checking, so this only hears about it. */
@@ -520,7 +616,9 @@ class AppState {
   }
 
   async refresh() {
-    this.library = await api.library();
+    const all = await api.library();
+    this.library = all.filter((entry) => !entry.trying);
+    this.trying = all.find((entry) => entry.trying);
     this.libraryError = null;
   }
 
@@ -537,19 +635,56 @@ class AppState {
     this.accounts = await api.accounts();
   }
 
+  private endTask(id: string, result: FinishedTask['result'], message?: string) {
+    const task = this.tasks.find((t) => t.id === id);
+    if (!task) return;
+    this.tasks = this.tasks.filter((t) => t.id !== id);
+    this.finishedTasks = [{ id, title: task.title, result, at: new Date().toISOString(), message }, ...this.finishedTasks].slice(0, FINISHED_KEPT);
+  }
+
+  taskPaused(id: string, paused: boolean) {
+    const task = this.tasks.find((t) => t.id === id);
+    if (task) Object.assign(task, { paused, rate: null, sample: null });
+  }
+
+  /** Checks every file of an instance and fetches the damaged ones again. */
+  async repair(id: string) {
+    const name = this.entry(id)?.name ?? 'That instance';
+    try {
+      const report = await api.repair(id);
+      this.contentTick++;
+      const lines = [
+        report.game === 1 ? '1 game file was damaged or missing.' : report.game ? `${report.game} game files were damaged or missing.` : '',
+        report.content.length ? `Replaced damaged files: ${report.content.join(', ')}.` : '',
+        report.lost.length ? `These are damaged too, but no store has the exact file, so install them again: ${report.lost.join(', ')}.` : '',
+      ].filter(Boolean);
+      if (!lines.length) this.toast('good', `Nothing is wrong with ${name}`, `Checked ${report.checked} files.`);
+      else this.toast(report.lost.length ? 'bad' : 'good', `Repaired ${name}`, lines.join('\n'), undefined, { stays: true });
+    } catch (error) {
+      this.fail(error, `Could not repair ${name}`);
+    }
+  }
+
   private handle(event: CoreEvent) {
     switch (event.type) {
       case 'taskStarted':
-        this.tasks.push({ id: event.id, title: event.title, done: 0, total: 0, detail: 'Starting' });
+        if (!this.tasks.some((task) => task.id === event.id)) this.tasks.push(starting({ id: event.id, title: event.title }));
         break;
       case 'taskProgress': {
         const task = this.tasks.find((t) => t.id === event.id);
-        if (task) Object.assign(task, { done: event.done, total: event.total, detail: event.detail });
+        if (!task) break;
+        Object.assign(task, { done: event.done, total: event.total, detail: event.detail, downloading: event.downloading });
+        measure(task, performance.now());
         break;
       }
       case 'taskFinished':
+        this.endTask(event.id, 'done');
+        break;
+      case 'taskCancelled':
+        this.endTask(event.id, 'cancelled');
+        break;
       case 'taskFailed':
-        this.tasks = this.tasks.filter((t) => t.id !== event.id);
+        this.endTask(event.id, 'failed', asSentence(event.message));
         break;
       case 'gameStarted':
         this.logs.set(event.instance, []);
@@ -622,6 +757,7 @@ class AppState {
    */
   fail(error: unknown, title = 'Something went wrong') {
     const explained = explain(error);
+    if (explained.code === 'cancelled') return;
     if (explained.code === 'network') this.unreachable = true;
     const action = explained.code === 'sign_in_required' ? { label: 'Sign in', run: () => this.askToSignIn() } : undefined;
     // Without a sentence of its own, the core's message is the explanation, and it's written for people.
@@ -683,6 +819,97 @@ class AppState {
     this.joiningServer = null;
   }
 
+  /** Opens the game in a new creative world with one mod and what it needs. */
+  async tryMod(item: { source: ContentSource; id: string; title: string; icon?: string | null }, instance?: string) {
+    if (this.gettingTry) return;
+    // Asked first, so nobody waits through a download to hear it.
+    if (!this.activeAccount) {
+      this.askToSignIn(`Sign in to try ${item.title}.`);
+      return;
+    }
+    this.gettingTry = { source: item.source, project: item.id, title: item.title, icon: item.icon, instance: instance || undefined };
+    try {
+      const made = await api.tryMod(this.gettingTry);
+      await this.refresh();
+      this.gettingTry = null;
+      await this.play(made.id);
+    } catch (error) {
+      this.fail(error, `Could not try ${item.title}`);
+      this.gettingTry = null;
+      this.refresh().catch(() => {});
+    }
+  }
+
+  /** The instance the time machine made for a version. */
+  traveller(version: GameVersion): LibraryEntry | undefined {
+    return this.library.find((entry) => entry.minecraft === version.id && entry.loader.kind === 'vanilla' && entry.name === versionName(version));
+  }
+
+  /** Plays a version from any year, in an instance of its own that's made the first time. */
+  async travel(version: GameVersion) {
+    if (this.travelling !== null) return;
+    const name = versionName(version);
+    if (!this.activeAccount) {
+      this.askToSignIn(`Sign in to play ${name}.`);
+      return;
+    }
+    this.travelling = version.id;
+    try {
+      let id = this.traveller(version)?.id;
+      if (!id) {
+        id = (await api.createInstance({ name, minecraft: version.id, loader: 'vanilla' })).id;
+        await api.setInstanceGroup(id, 'Time machine');
+        await this.refresh();
+        // Sound, skins and sign-in stopped working in these long ago, and LegacyFix brings them back.
+        if (this.entry(id)?.legacyFixes === false) await api.setLegacyFixes(id, true);
+        await this.refresh();
+      }
+      await this.play(id);
+    } catch (error) {
+      this.fail(error, `Could not get ${name} ready`);
+    } finally {
+      this.travelling = null;
+    }
+  }
+
+  /** Puts a mod that was tried into one of the player's instances. */
+  async addTried(id: string, to: string) {
+    const title = this.entry(id)?.trying?.title ?? 'that mod';
+    try {
+      const mark = await api.addTried(id, to);
+      await Promise.all([this.refresh(), this.loadInstalled(to)]);
+      this.contentTick++;
+      if (this.selected === id) this.selected = null;
+      if (mark) this.changed(to, mark);
+      else this.toast('info', `${this.entry(to)?.name ?? 'That instance'} already has ${title}`);
+    } catch (error) {
+      this.fail(error, `Could not install ${title}`);
+    }
+  }
+
+  async keepTry(id: string) {
+    try {
+      const kept = await api.keepTry(id);
+      await this.refresh();
+      this.open(kept.id);
+      this.toast('good', `${kept.name} is in your library now`);
+    } catch (error) {
+      this.fail(error);
+    }
+  }
+
+  async tossTry(id: string) {
+    const title = this.entry(id)?.trying?.title ?? 'the test';
+    try {
+      const tossed = await api.tossTry(id);
+      if (this.selected === id) this.selected = null;
+      await this.refresh();
+      this.toast('info', `Threw away the test of ${title}`, undefined, { label: 'Undo', run: () => this.restore(tossed.id) });
+    } catch (error) {
+      this.fail(error);
+    }
+  }
+
   /** Brings back something deleted, wherever it was. */
   async restore(id: string) {
     try {
@@ -698,9 +925,16 @@ class AppState {
   /** Instances on their way to starting, so a second press doesn't ask again. */
   private launching = new Set<string>();
 
-  async play(id: string, join?: Join) {
+  /** `asked` says the player already answered about an update. */
+  async play(id: string, join?: Join, asked = false) {
     if (this.launching.has(id)) return;
     this.launching.add(id);
+    if (!asked && (await this.hasSharedUpdate(id))) {
+      this.launching.delete(id);
+      this.sharedUpdate = { instance: id, play: true, join };
+      return;
+    }
+    this.startingTry = this.trying?.id === id;
     // An instance made for a listed server goes straight into it, wherever Play is pressed.
     const server = this.entry(id)?.server;
     if (!join && server) join = { kind: 'server', address: server.address };
@@ -714,6 +948,10 @@ class AppState {
       } else this.fail(error, 'The game could not start');
     } finally {
       this.launching.delete(id);
+      if (this.trying?.id === id) {
+        await this.refresh().catch(() => {});
+        this.startingTry = false;
+      }
     }
   }
 

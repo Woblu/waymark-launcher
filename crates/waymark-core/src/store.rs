@@ -190,6 +190,32 @@ fn unseal(path: &Path) {
     let _ = fs::set_permissions(path, permissions);
 }
 
+/// Turns a link into a file of its own with the same content and date, which can be
+/// changed without changing what it was linked to.
+pub(crate) fn unlink(path: &Path) -> Result<()> {
+    let modified = fs::metadata(path)?.modified()?;
+    let part = crate::atomic::temp_beside(path);
+    let swapped = fs::copy(path, &part)
+        .and_then(|_| {
+            unseal(&part);
+            fs::File::options()
+                .write(true)
+                .open(&part)?
+                .set_modified(modified)
+        })
+        // Windows won't put a file in the place of a read-only one.
+        .and_then(|()| fs::remove_file(path))
+        .and_then(|()| fs::rename(&part, path));
+    if let Err(error) = swapped {
+        // Once the link is gone, the copy is all there is.
+        if path.exists() {
+            let _ = fs::remove_file(&part);
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 fn copy_atomic(source: &Path, target: &Path) -> Result<()> {
     let part = crate::atomic::temp_beside(target);
     if let Err(error) = fs::copy(source, &part).and_then(|_| fs::rename(&part, target)) {

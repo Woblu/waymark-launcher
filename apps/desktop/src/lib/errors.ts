@@ -28,6 +28,8 @@ export function explain(error: unknown): Explained {
       if (offlineNow()) return say("You're offline. Check your connection and try again.");
       if (/timed? ?out/i.test(technical)) return say('The connection timed out. Try again in a moment.');
       return say("Couldn't reach the internet. Check your connection and try again.");
+    case 'cancelled':
+      return say('It was cancelled.');
     case 'hash_mismatch':
       return say('A download was damaged on the way. Try again.');
     case 'http_status': {

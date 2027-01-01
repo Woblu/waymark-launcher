@@ -45,7 +45,7 @@
     const query: SearchQuery = {
       text: words,
       kind,
-      minecraft: version === EVERY_VERSION ? undefined : version,
+      versions: version === EVERY_VERSION ? [] : [version],
       sort: words ? 'relevance' : 'downloads',
       offset: 0,
       limit: 8,

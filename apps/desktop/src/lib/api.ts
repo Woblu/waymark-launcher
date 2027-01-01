@@ -32,11 +32,15 @@ export interface LibraryEntry {
   createdAt: string;
   lastPlayed?: string;
   playtimeSecs: number;
+  /** Someone beat the ender dragon in one of its worlds. */
+  beatDragon?: boolean;
   memoryMb?: number;
   jvmArgs?: string[];
   javaPath?: string;
   icon?: string;
   pack?: string;
+  /** The shared instance it belongs to. An owner's names the Waymark account it's shared from. */
+  sharing?: { id: string; role: 'owner' | 'member'; account: string | null } | null;
   shared?: string[];
   group?: string;
   /** Keeps its own game settings while the others share theirs. */
@@ -52,11 +56,23 @@ export interface LibraryEntry {
   preLaunch?: string;
   wrapper?: string;
   postExit?: string;
+  sandbox?: SandboxSettings;
   mods: number;
   waymarks: number;
   lastWaymark: string | null;
   running: boolean;
   packProject?: string | null;
+  /** Made to try a mod in, and gone again unless the player keeps it. */
+  trying?: Trying | null;
+}
+
+export interface Trying {
+  source: ContentSource;
+  project: string;
+  title: string;
+  icon?: string | null;
+  /** The player's own instance the mod can go into afterwards. */
+  instance?: string | null;
 }
 
 export type Origin = { kind: 'manual' } | { kind: 'pack'; name: string } | { kind: 'dependency'; of: string[] };
@@ -114,10 +130,17 @@ export type Sort = 'relevance' | 'downloads' | 'follows' | 'newest' | 'updated';
 export interface SearchQuery {
   text: string;
   kind: ContentKind;
-  minecraft?: string;
-  loader?: LoaderKind;
+  /** Any of these. */
+  versions?: string[];
+  loaders?: LoaderKind[];
   sort?: Sort;
+  /** All of these. */
   categories?: string[];
+  /** The rest only work on Modrinth: none of these categories, one side only, open source, and projects to leave out. */
+  excluded?: string[];
+  side?: 'client' | 'server';
+  openSource?: boolean;
+  hidden?: string[];
   offset: number;
   limit: number;
 }
@@ -287,6 +310,17 @@ export interface LaunchOptions {
   preLaunch?: string | null;
   wrapper?: string | null;
   postExit?: string | null;
+  /** Its own sandbox choices, or none to follow Settings. */
+  sandbox?: SandboxSettings | null;
+}
+
+/** When mods are kept away from the rest of the computer, and what they can use anyway. */
+export interface SandboxSettings {
+  mode: 'never' | 'unknown' | 'always';
+  network: boolean;
+  downloads: boolean;
+  documents: boolean;
+  folders: string[];
 }
 
 export interface Account { uuid: string; name: string; ownsGame: boolean; verifiedAt: string; skinUrl?: string; skinSlim?: boolean; active: boolean }
@@ -338,6 +372,7 @@ export interface Settings {
   sharedChoices: Record<string, boolean>;
   /** Shows the instance being played on the player's Discord profile. */
   discordPresence: boolean;
+  sandbox: SandboxSettings;
 }
 
 /** A project added to each new instance on a version. */
@@ -388,6 +423,10 @@ export interface KeptServer { id: string; name: string; address: string; icon?: 
 export interface KnownServer { name: string; address: string; icon: string | null; instances: { id: string; name: string; minecraft: string }[] }
 
 export interface SharedOption { key: string; value: string; shared: boolean }
+/** One line of options.txt. `shared` means a change reaches every instance that shares its settings. */
+export type GameOption = SharedOption;
+export interface GameOptions { options: GameOption[]; legacy: boolean }
+export interface OptionNames { words: Record<string, string>; languages: [string, string][] }
 export interface SharedSet { family: 'modern' | 'legacy'; label: string; from: string | null; options: SharedOption[] }
 export interface SharedSettings { sets: SharedSet[]; serversFrom: string | null }
 
@@ -405,6 +444,19 @@ export interface FriendOverview {
   blocked: OtherPlayer[];
   shares: SharedByFriend[];
 }
+
+/** A shared instance the player owns. */
+export interface OwnedShare { id: string; name: string; revision: number; updatedAt: string; members: SharedMember[] }
+export interface SharedMember { id: string; username: string; joined: boolean }
+/** One that's shared with the player, or only offered to them until it's accepted. */
+export interface JoinedShare { id: string; name: string; owner: string; ownerId: string; minecraft: string; loader: string; revision: number; updatedAt: string; accepted: boolean }
+export interface SharedOverview { owned: OwnedShare[]; joined: JoinedShare[] }
+export interface InviteCode { code: string; expiresAt: string }
+/** `unknown` is a program file that isn't on a store. */
+export interface SharedChange { change: 'added' | 'updated' | 'removed'; name: string; from: string | null; to: string | null; unknown: boolean }
+export interface SharedPreview { id: string; name: string; owner: string; minecraft: string; loader: Loader; revision: number; changes: SharedChange[]; configs: number; unknown: string[] }
+export interface SharedConfig { path: string; size: number; shared: boolean; changed: boolean }
+export interface SendPreview { first: boolean; changes: SharedChange[]; configs: SharedConfig[]; custom: string[] }
 
 export interface Screenshot { instance: string; instanceName: string; file: string; size: number; modified: number }
 
@@ -447,11 +499,18 @@ export type Fix =
 export interface Finding { title: string; detail: string; suspects: string[]; fix: Fix }
 export interface CrashReport { findings: Finding[]; mods: CrashMod[]; canSearch: boolean; reportFile: string | null }
 
+/** Work that's under way. `done` counts bytes while `downloading`, which is when it can pause. */
+export interface TaskView { id: string; title: string; done: number; total: number; detail: string; downloading: boolean; paused: boolean }
+
+/** What a check of every file found. `lost` are damaged files no store still has. */
+export interface RepairReport { checked: number; game: number; content: string[]; lost: string[] }
+
 export type CoreEvent =
   | { type: 'taskStarted'; id: string; title: string }
-  | { type: 'taskProgress'; id: string; done: number; total: number; detail: string }
+  | { type: 'taskProgress'; id: string; done: number; total: number; detail: string; downloading: boolean }
   | { type: 'taskFinished'; id: string }
   | { type: 'taskFailed'; id: string; message: string }
+  | { type: 'taskCancelled'; id: string }
   | { type: 'gameStarted'; instance: string; pid: number }
   | { type: 'gameExited'; instance: string; code: number | null; playedSecs: number; crash: CrashReport | null }
   | { type: 'serverStopped'; instance: string }
@@ -476,6 +535,10 @@ export const api = {
     call<{ version: string; stable: boolean }[]>('loader_versions', { kind, minecraft }),
   createInstance: (request: { name: string; minecraft: string; loader: LoaderKind }) => call<LibraryEntry>('create_instance', { request }),
   updateInstance: (id: string, patch: Record<string, unknown>) => call<LibraryEntry>('update_instance', { id, patch }),
+  tryMod: (wanted: Trying) => call<LibraryEntry>('try_mod', { wanted }),
+  addTried: (id: string, to: string) => call<Waymark | null>('add_tried', { id, to }),
+  keepTry: (id: string) => call<LibraryEntry>('keep_try', { id }),
+  tossTry: (id: string) => call<Trashed>('toss_try', { id }),
   deleteInstance: (id: string) => call<Trashed>('delete_instance', { id }),
   gameDirectory: (id: string) => call<string>('game_directory', { id }),
   content: (id: string, kind: ContentKind) => call<LockedMod[]>('instance_content', { id, kind }),
@@ -570,6 +633,14 @@ export const api = {
   installShare: (code: string) => call<{ instance: LibraryEntry; failed: string[] }>('install_share', { code }),
   addStarters: (id: string) => call<StarterResult>('add_starters', { id }),
   sharedSettings: () => call<SharedSettings>('shared_settings'),
+  /** Keeps an edited screenshot beside the original and gives back its name. `png` is base64. */
+  saveEditedScreenshot: (id: string, file: string, png: string) => call<string>('save_edited_screenshot', { id, file, png }),
+  savePicture: (target: string, png: string) => call<void>('save_picture', { target, png }),
+  gameOptions: (id: string) => call<GameOptions>('game_options', { id }),
+  setGameOptions: (id: string, changes: Record<string, string>) => call<void>('set_game_options', { id, changes }),
+  setSharedOptions: (family: SharedSet['family'], changes: Record<string, string>) => call<void>('set_shared_options', { family, changes }),
+  /** The game's own words for its settings, in `language` and its mods' too. Give an instance or a family. */
+  optionNames: (id: string | null, family: SharedSet['family'] | null, language: string) => call<OptionNames>('option_names', { id, family, language }),
   /** Starts the shared settings over from one instance's. */
   shareSettingsFrom: (id: string) => call<SharedSettings>('share_settings_from', { id }),
   publicServers: (query: ServerQuery) => call<ServerPage>('public_servers', { query }),
@@ -580,6 +651,8 @@ export const api = {
   keepServer: (server: KeptServer, keep: boolean) => call<KeptServer[]>('keep_server', { server, keep }),
   knownServers: () => call<KnownServer[]>('known_servers'),
   discordAvailable: () => call<boolean>('discord_available'),
+  /** Why the sandbox can't be used on this computer, if it can't. */
+  sandboxProblem: () => call<string | null>('sandbox_problem'),
   hostStatus: (id: string) => call<HostStatus>('host_status', { id }),
   prepareHost: (id: string) => call<HostStatus>('prepare_host', { id }),
   acceptEula: (id: string) => call<void>('accept_eula', { id }),
@@ -610,6 +683,10 @@ export const api = {
   restoreTrashed: (id: string) => call<Trashed>('restore_trashed', { id }),
   eraseTrashed: (id: string) => call<void>('erase_trashed', { id }),
   reclaimSpace: () => call<number>('reclaim_space'),
+  tasks: () => call<TaskView[]>('tasks'),
+  pauseTask: (id: string, paused: boolean) => call<boolean>('pause_task', { id, paused }),
+  cancelTask: (id: string) => call<boolean>('cancel_task', { id }),
+  repair: (id: string) => call<RepairReport>('repair', { id }),
   friendsOpen: () => call<boolean>('friends_open'),
   friendAccount: () => call<string | null>('friend_account'),
   friendSignIn: (username: string, password: string) => call<string>('friend_sign_in', { username, password }),
@@ -628,6 +705,18 @@ export const api = {
   openHostToFriends: (id: string, open: boolean) => call<HostStatus>('open_host_to_friends', { id, open }),
   friendInstallShare: (share: string) => call<{ instance: LibraryEntry; failed: string[] }>('friend_install_share', { share }),
   friendDropShare: (share: string) => call<void>('friend_drop_share', { share }),
+  sharedOverview: () => call<SharedOverview>('shared_overview'),
+  sendPreview: (id: string) => call<SendPreview>('send_preview', { id }),
+  sendShared: (id: string, leftOut: string[]) => call<number>('send_shared', { id, leftOut }),
+  stopSharing: (shared: string) => call<void>('stop_sharing', { shared }),
+  shareInvite: (shared: string, friend: string) => call<void>('share_invite', { shared, friend }),
+  shareRemove: (shared: string, member: string) => call<void>('share_remove', { shared, member }),
+  shareMakeCode: (shared: string, days: number, uses: number) => call<InviteCode>('share_make_code', { shared, days, uses }),
+  shareUseCode: (code: string) => call<string>('share_use_code', { code }),
+  shareReport: (shared: string, why: string) => call<void>('share_report', { shared, why }),
+  sharedPreview: (shared: string, instance?: string) => call<SharedPreview>('shared_preview', { shared, instance }),
+  installShared: (shared: string) => call<PackResult>('install_shared', { shared }),
+  leaveShared: (shared: string) => call<void>('leave_shared', { shared }),
   updateStatus: () => call<UpdateStatus>('update_status'),
   checkForUpdate: () => call<string | null>('check_for_update'),
   installUpdate: () => call<void>('install_update'),
@@ -674,6 +763,14 @@ export async function openExternal(url: string) {
 
 export async function openFolder(path: string) {
   if (inTauri) await invoke('open_folder', { path });
+}
+
+/** Opens the folder a file is in, with the file selected. */
+export async function showFile(path: string) {
+  if (!inTauri) return;
+  const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
+  // Windows only finds a file written its own way.
+  await revealItemInDir(path.includes('\\') ? path.replaceAll('/', '\\') : path);
 }
 
 /** Icons from inside jars are served by the app, and the rest are ordinary URLs. */

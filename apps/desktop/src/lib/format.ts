@@ -39,9 +39,26 @@ export function number(value: number, digits?: number): string {
   }
 }
 
+/** `December 2026`, for headings. */
+export function month(time: number): string {
+  try {
+    return new Intl.DateTimeFormat(currentLocale(), { month: 'long', year: 'numeric' }).format(time);
+  } catch {
+    return new Date(time).toDateString().slice(4, 7);
+  }
+}
+
 export function playtime(seconds: number): string {
   if (seconds < HOUR) return `${number(Math.round(seconds / MINUTE))} min played`;
   return `${number(seconds / HOUR, seconds < 10 * HOUR ? 1 : 0)} hours played`;
+}
+
+/** How long a download still takes, in rough steps so it doesn't flicker. */
+export function timeLeft(seconds: number): string {
+  if (seconds < 10) return 'A few seconds left';
+  if (seconds < MINUTE) return `${number(Math.ceil(seconds / 10) * 10)} seconds left`;
+  if (seconds < HOUR) return `${number(Math.ceil(seconds / MINUTE))} min left`;
+  return `${number(seconds / HOUR, 1)} hours left`;
 }
 
 export function bytes(size: number): string {
@@ -125,6 +142,12 @@ export function minecraftRange(versions: string[]): string {
     else spans.push([line, line]);
   }
   return spans.map(([from, to]) => (from === to ? from : `${from} to ${to}`)).join(', ');
+}
+
+/** Whether the game can go straight into a world. Matches `supports_quick_play` in the core. */
+export function opensWorlds(minecraft: string): boolean {
+  const [major, minor] = minecraft.split(/[.w-]/).map(Number);
+  return major === 1 ? minor >= 20 : major >= 23;
 }
 
 /** Modrinth's client and server support, in words. */

@@ -2,14 +2,17 @@
   import { onMount, untrack } from 'svelte';
   import { ChevronLeft, ChevronRight, ExternalLink, X } from '@lucide/svelte';
   import { openExternal } from '../lib/api';
+  import type { Snippet } from 'svelte';
   import type { Shot } from '../lib/api';
 
-  let { shots, start, onclose }: { shots: Shot[]; start: number; onclose: () => void } = $props();
+  let { shots, start, onclose, actions }: { shots: Shot[]; start: number; onclose: () => void; /** Buttons for the picture on screen, by its place in the list. */ actions?: Snippet<[number]> } = $props();
 
   let index = $state(untrack(() => start));
   let close = $state<HTMLButtonElement>();
 
-  const shot = $derived(shots[index]);
+  // A picture can be deleted while it's open, and then the next one takes its place.
+  const place = $derived(Math.min(index, shots.length - 1));
+  const shot = $derived(shots[place]);
   const several = $derived(shots.length > 1);
 
   // Read before anything here takes focus, so closing can put it back on the picture that opened it.
@@ -20,7 +23,7 @@
 
   $effect(() => close?.focus());
 
-  const step = (by: number) => (index = (index + by + shots.length) % shots.length);
+  const step = (by: number) => (index = (place + by + shots.length) % shots.length);
 
   function onkeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') onclose();
@@ -38,8 +41,9 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <div class="lightbox" role="dialog" aria-modal="true" aria-label="Image viewer" tabindex="-1" onclick={(event) => event.target === event.currentTarget && onclose()}>
   <div class="bar">
-    {#if several}<span class="muted tabular">{index + 1} of {shots.length}</span>{/if}
+    {#if several}<span class="muted tabular">{place + 1} of {shots.length}</span>{/if}
     <span class="spacer"></span>
+    {@render actions?.(place)}
     {#if shot.full.startsWith('https://')}
       <button class="btn" onclick={() => openExternal(shot.full)}>Open original <ExternalLink size={13} /></button>
     {/if}

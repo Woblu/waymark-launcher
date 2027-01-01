@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use waymark_core::bisect::{Bisect, Step, Verdict};
-use waymark_core::content::{ContentKind, ContentSource, SearchQuery, Sort};
+use waymark_core::content::{ContentKind, ContentSource, SearchQuery};
 use waymark_core::event::Event;
 use waymark_core::instance::NewInstance;
 use waymark_core::lock::LoaderKind;
@@ -97,7 +97,7 @@ fn print_events() -> (
             );
         }
         Event::TaskFailed { message, .. } => eprintln!("\nfailed: {message}"),
-        Event::TaskFinished { .. } => eprintln!(),
+        Event::TaskFinished { .. } | Event::TaskCancelled { .. } => eprintln!(),
         Event::GameStarted { pid, .. } => println!("game running as pid {pid}"),
         Event::GameLog { line, .. } => println!("{line}"),
         Event::GameExited {
@@ -204,16 +204,7 @@ async fn run(
             }
         }
         "search" => {
-            let query = SearchQuery {
-                text: argument(&args, 1, "text")?.to_string(),
-                kind: ContentKind::Mod,
-                minecraft: None,
-                loader: None,
-                sort: Sort::default(),
-                categories: Vec::new(),
-                offset: 0,
-                limit: 8,
-            };
+            let query = SearchQuery::new(ContentKind::Mod, argument(&args, 1, "text")?, 8);
             let page = core.search_content(ContentSource::Modrinth, &query).await?;
             println!("{} results", page.total);
             for hit in page.hits {
@@ -224,16 +215,7 @@ async fn run(
             }
         }
         "cf-search" => {
-            let query = SearchQuery {
-                text: argument(&args, 1, "text")?.to_string(),
-                kind: ContentKind::Mod,
-                minecraft: None,
-                loader: None,
-                sort: Sort::default(),
-                categories: Vec::new(),
-                offset: 0,
-                limit: 5,
-            };
+            let query = SearchQuery::new(ContentKind::Mod, argument(&args, 1, "text")?, 5);
             let page = core
                 .search_content(ContentSource::CurseForge, &query)
                 .await?;
@@ -291,16 +273,12 @@ async fn run(
             println!("installed {}", result.instance.id);
         }
         "technic-search" => {
-            let query = SearchQuery {
-                text: args.get(1).cloned().unwrap_or_default(),
-                kind: ContentKind::Modpack,
-                minecraft: args.get(2).cloned(),
-                loader: None,
-                sort: Sort::default(),
-                categories: Vec::new(),
-                offset: 0,
-                limit: 10,
-            };
+            let mut query = SearchQuery::new(
+                ContentKind::Modpack,
+                args.get(1).cloned().unwrap_or_default(),
+                10,
+            );
+            query.versions = args.get(2).cloned().into_iter().collect();
             let page = core.search_content(ContentSource::Technic, &query).await?;
             println!("{} results", page.total);
             for hit in page.hits {
@@ -565,8 +543,16 @@ fn bisect(core: &Core, id: &str) -> Result<()> {
     }
 }
 
+fn main() {
+    // Setting up the sandbox starts the program again for a step that needs more rights.
+    if waymark_core::sandbox::ran_as_helper() {
+        return;
+    }
+    start();
+}
+
 #[tokio::main]
-async fn main() {
+async fn start() {
     let (emit, exits) = print_events();
     let root = std::env::var("WAYMARK_HOME")
         .map(Into::into)

@@ -1,9 +1,11 @@
 <script lang="ts">
   import { artUrl } from '../lib/art';
+  import type { Growth } from '../lib/art';
 
-  let { seed, width = 520, height = 92 }: { seed: string; width?: number; height?: number } = $props();
+  /** An instance's own landscape gets `growth`. Everything else is drawn whole. */
+  let { seed, width = 520, height = 92, growth }: { seed: string; width?: number; height?: number; growth?: Growth } = $props();
 
-  const src = $derived(artUrl(seed, width, height));
+  const src = $derived(artUrl(seed, width, height, growth));
 </script>
 
 <img {src} {width} {height} alt="" draggable="false" />

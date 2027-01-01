@@ -4,6 +4,7 @@
   import Modal from '../components/Modal.svelte';
   import SettingsLayout from '../components/SettingsLayout.svelte';
   import StarterMods from '../components/StarterMods.svelte';
+  import SandboxChoices from '../components/SandboxChoices.svelte';
   import SharedSettings from '../components/SharedSettings.svelte';
   import { api, openFolder } from '../lib/api';
   import type { Account, CustomTheme, Settings, Trashed } from '../lib/api';
@@ -20,6 +21,7 @@
     { id: 'game', label: 'Game' },
     { id: 'instances', label: 'New instances' },
     { id: 'shared', label: 'Shared settings' },
+    { id: 'sandbox', label: 'Sandbox' },
     { id: 'updates', label: 'Updates' },
     { id: 'storage', label: 'Storage' },
     { id: 'help', label: 'Help' },
@@ -369,6 +371,9 @@
           </div>
         </div>
       </div>
+    {:else if app.settingsSection === 'sandbox' && settings}
+      <h1 class="section-title">Sandbox</h1>
+      <div class="group"><SandboxChoices bind:value={settings.sandbox} onchange={save} /></div>
     {:else if app.settingsSection === 'updates' && settings}
       <h1 class="section-title">Updates</h1>
       <h2 class="group-title">Waymark Launcher</h2>
@@ -470,6 +475,7 @@
           <p>Waymark Launcher {app.version}, made by Woblu. Support: waymarklaunchersupport@proton.me</p>
           <p class="faint legal">Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p>
           <p class="faint legal">Skin name tags use Monocraft by Idrees Hassan, under the SIL Open Font License.</p>
+          <p class="faint legal">The sandbox is made by Modrinth, under the MIT License.</p>
         </div>
       </div>
     {/if}

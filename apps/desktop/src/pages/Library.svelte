@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { ChevronDown, ChevronRight, Play, Plus, Search, X } from '@lucide/svelte';
+  import { ChevronDown, ChevronRight, Hourglass, Play, Plus, Search, X } from '@lucide/svelte';
   import Art from '../components/Art.svelte';
   import { api, instanceIcon, localImage } from '../lib/api';
   import type { ExternalInstance, LibraryEntry, RecentWorld } from '../lib/api';
   import { asSentence } from '../lib/errors';
   import { loaderName, playtime, timeAgo } from '../lib/format';
   import { byLauncher, inLibrary } from '../lib/imports';
+  import { growthOf } from '../lib/landscape';
   import { instanceMenu } from '../lib/instance-menu';
   import { app } from '../lib/state.svelte';
   import Instance from './Instance.svelte';
@@ -97,12 +98,13 @@
   {@const picture = instanceIcon(entry, app.iconTick)}
   <li class="card">
     <button class="open focus-inset" data-instance={entry.id} oncontextmenu={(event) => openMenu(event, entry)} onclick={() => app.open(entry.id, app.tab)}>
-      <Art seed={entry.name} width={200} height={125} />
+      <Art seed={entry.name} width={200} height={125} growth={growthOf(entry)} />
       {#if picture}<img class="mark" src={picture} alt="" />{/if}
       <span class="label">
         <span class="name truncate">{entry.name}</span>
         <span class="sub truncate">
           {#if entry.running}<span class="running">Running</span>{:else}{loaderName(entry.loader.kind)} {entry.minecraft}{/if}
+          {#if entry.sharing}<span class="with">Shared</span>{/if}
         </span>
       </span>
     </button>
@@ -120,7 +122,7 @@
 {:else}
   <div class="page">
     <div class="scene hero">
-      <Art seed={latest?.name ?? 'Waymark'} width={480} height={130} />
+      <Art seed={latest?.name ?? 'Waymark'} width={480} height={130} growth={latest && growthOf(latest)} />
       <div class="over">
         {#if latest}
           <h1 class="name">{latest.name}</h1>
@@ -230,6 +232,7 @@
             <label class="search-box filter"><Search size={16} /><input class="field" placeholder="Search instances" aria-label="Search instances" bind:value={filter} /></label>
           {/if}
           <span class="spacer"></span>
+          <button class="btn" onclick={() => app.go('timemachine')}><Hourglass size={15} /> Time machine</button>
           <button class="btn" onclick={() => (app.dialog = 'import')}>Import</button>
           <button class="btn primary" onclick={() => (app.dialog = 'new')}><Plus size={16} /> New instance</button>
         </div>
@@ -293,6 +296,7 @@
   .sub { color: var(--text-3); font-size: var(--text-xs); }
   .label .sub { color: #b4bcc8; }
   .running { color: var(--good); font-weight: 600; }
+  .with::before { content: ''; display: inline-block; width: 4px; height: 4px; margin: 0 6px 2px 2px; background: currentColor; }
   .card:hover .name { text-decoration: underline; text-underline-offset: 2px; }
   .quick { position: absolute; right: 10px; bottom: 10px; z-index: 2; opacity: 0; transition: opacity 100ms ease-out, background-color 100ms ease-out; }
   .card:hover .quick, .quick:focus-visible { opacity: 1; }

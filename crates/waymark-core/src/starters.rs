@@ -125,9 +125,10 @@ impl Core {
                     self.plan_curseforge(instance, &already, &starter.project, starter.kind, None)
                         .await
                 }
-                ContentSource::Ftb | ContentSource::AtLauncher | ContentSource::Technic => {
-                    Err(Error::Other("this store only has modpacks".into()))
-                }
+                ContentSource::Ftb
+                | ContentSource::AtLauncher
+                | ContentSource::Technic
+                | ContentSource::Shared => Err(Error::Other("this store only has modpacks".into())),
             };
             match plan {
                 // Already there, from an earlier list or as another starter's dependency.

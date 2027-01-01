@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
+  import InstanceGameSettings from '../components/InstanceGameSettings.svelte';
   import Modal from '../components/Modal.svelte';
+  import SandboxChoices from '../components/SandboxChoices.svelte';
   import SettingsLayout from '../components/SettingsLayout.svelte';
   import { api, openFolder, pickFolder } from '../lib/api';
-  import type { LaunchCommand, LibraryEntry } from '../lib/api';
+  import type { LaunchCommand, LibraryEntry, SandboxSettings } from '../lib/api';
   import { number } from '../lib/format';
   import { app } from '../lib/state.svelte';
 
@@ -31,9 +33,16 @@
   let wrapper = $state(original.wrapper ?? '');
   let postExit = $state(original.postExit ?? '');
   let keepOwn = $state(original.keepsOwnSettings ?? false);
+  /** Its own sandbox choices, or null while it follows Settings. */
+  let sandbox = $state<SandboxSettings | null>(original.sandbox ? ($state.snapshot(original.sandbox) as SandboxSettings) : null);
+  /** What Settings says, which an instance's own choices start from. */
+  let usualSandbox: SandboxSettings = { mode: 'never', network: true, downloads: false, documents: false, folders: [] };
   /** Whether game settings are shared, which is when keeping its own means anything. */
   let sharing = $state(false);
-  api.settings().then((found) => (sharing = found.shareSettings), () => {});
+  api.settings().then((found) => {
+    sharing = found.shareSettings;
+    usualSandbox = found.sandbox;
+  }, () => {});
   let confirming = $state(false);
   let copyFrom = $state('');
   let exporting = $state(false);
@@ -64,6 +73,7 @@
     wrapper: from.wrapper ?? '',
     postExit: from.postExit ?? '',
     keepOwn: from.keepsOwnSettings ?? false,
+    sandbox: JSON.stringify(from.sandbox ?? null),
   });
 
   /**
@@ -91,6 +101,7 @@
     if (wrapper === was.wrapper) wrapper = now.wrapper;
     if (postExit === was.postExit) postExit = now.postExit;
     if (keepOwn === was.keepOwn) keepOwn = now.keepOwn;
+    if (JSON.stringify(sandbox) === was.sandbox) sandbox = JSON.parse(now.sandbox);
     if (settled) savedValues = values();
   }
 
@@ -116,7 +127,7 @@
 
   /** Everything the form holds, to tell whether there's anything left to save. */
   function values(): string {
-    return JSON.stringify([name, useDefaultMemory ? null : memory, javaPath, jvmArgs, width, height, fullscreen, env, preLaunch, wrapper, postExit, keepOwn]);
+    return JSON.stringify([name, useDefaultMemory ? null : memory, javaPath, jvmArgs, width, height, fullscreen, env, preLaunch, wrapper, postExit, keepOwn, sandbox]);
   }
 
   let savedValues = $state(values());
@@ -156,6 +167,7 @@
           preLaunch: field(preLaunch.trim() || null, (from) => from.preLaunch ?? null),
           wrapper: field(wrapper.trim() || null, (from) => from.wrapper ?? null),
           postExit: field(postExit.trim() || null, (from) => from.postExit ?? null),
+          sandbox: field($state.snapshot(sandbox) as SandboxSettings | null, (from) => from.sandbox ?? null),
         },
       });
       await app.refresh();
@@ -229,6 +241,14 @@
     }
   }
 
+  let repairing = $state(false);
+
+  async function repair() {
+    repairing = true;
+    await app.repair(entry.id);
+    repairing = false;
+  }
+
   async function exportServer() {
     const folder = await pickFolder();
     if (!folder) return;
@@ -262,6 +282,8 @@
     { id: 'general', label: 'General' },
     { id: 'launching', label: 'Launching' },
     { id: 'game', label: 'Game settings' },
+    { id: 'sandbox', label: 'Sandbox' },
+    { id: 'sharing', label: 'Sharing' },
     { id: 'server', label: 'Server' },
     { id: 'delete', label: 'Delete instance' },
   ];
@@ -337,6 +359,13 @@
       </div>
       {@render saveRow()}
     </form>
+    <h2 class="group-title">Repair</h2>
+    <div class="group">
+      <div class="lone">
+        <p class="form-hint first">Checks every game file and mod, and downloads the damaged ones again. Your worlds and settings aren't touched.</p>
+        <button type="button" class="btn after" disabled={repairing || entry.running} title={entry.running ? 'Close the game first.' : undefined} onclick={repair}>{repairing ? 'Checking files' : 'Repair'}</button>
+      </div>
+    </div>
   {:else if section === 'launching'}
     <h1 class="section-title">Launching</h1>
     <form onsubmit={save}>
@@ -387,6 +416,23 @@
     {/if}
   {:else if section === 'game'}
     <h1 class="section-title">Game settings</h1>
+    <InstanceGameSettings {entry} />
+  {:else if section === 'sandbox'}
+    <h1 class="section-title">Sandbox</h1>
+    <form onsubmit={save}>
+      <div class="group">
+        <div class="lone">
+          <label class="check">
+            <input type="checkbox" checked={!sandbox} onchange={(event) => (sandbox = event.currentTarget.checked ? null : structuredClone(usualSandbox))} />
+            Use the default from Settings
+          </label>
+        </div>
+        {#if sandbox}<SandboxChoices bind:value={sandbox} />{/if}
+      </div>
+      {@render saveRow()}
+    </form>
+  {:else if section === 'sharing'}
+    <h1 class="section-title">Sharing</h1>
     {#if sharing}
       <form onsubmit={save}>
         <div class="group">

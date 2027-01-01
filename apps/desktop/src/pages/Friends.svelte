@@ -6,7 +6,7 @@
   import OfflineLine from '../components/OfflineLine.svelte';
   import { api } from '../lib/api';
   import { tabKeys } from '../lib/tabs';
-  import type { Friend, LibraryEntry, OtherPlayer, SharedByFriend } from '../lib/api';
+  import type { Friend, JoinedShare, LibraryEntry, OtherPlayer, OwnedShare, SharedByFriend } from '../lib/api';
   import { timeAgo } from '../lib/format';
   import { app } from '../lib/state.svelte';
 
@@ -18,6 +18,7 @@
   let busy = $state(false);
   let adding = $state('');
   let confirming = $state(false);
+  let stopping = $state<OwnedShare | null>(null);
   let installing = $state<string | null>(null);
   let joining = $state<string | null>(null);
   /** An instance about to be sent that has custom files, which a share can't carry. */
@@ -80,16 +81,15 @@
 
   async function signOut() {
     await change(() => api.friendSignOut());
-    app.friendAccount = null;
-    app.friends = null;
+    app.signedOutOfFriends();
   }
 
   async function deleteAccount() {
     confirming = false;
     try {
       await api.friendDeleteAccount();
-      app.friendAccount = null;
-      app.friends = null;
+      app.signedOutOfFriends();
+      await app.refresh();
       app.toast('good', 'Account deleted');
     } catch (error) {
       app.fail(error, 'Could not delete your account');
@@ -151,6 +151,16 @@
       app.fail(error, 'Could not install that');
     }
     installing = null;
+  }
+
+  /** The player's own copy of a shared instance, if they still have one. */
+  const copyOf = (id: string) => app.library.find((entry) => entry.sharing?.id === id);
+
+  const decline = (one: JoinedShare) => change(() => api.leaveShared(one.id), 'Could not leave');
+  async function stop() {
+    const id = stopping?.id;
+    stopping = null;
+    if (id) await change(() => api.stopSharing(id), 'Could not stop sharing');
   }
 
   let timer: ReturnType<typeof setInterval>;
@@ -288,6 +298,45 @@
           </section>
         {/if}
 
+        {#if app.shared?.joined.length}
+          <section>
+            <h2>Shared with you</h2>
+            <ul>
+              {#each app.shared.joined as one (one.id)}
+                {@const copy = copyOf(one.id)}
+                <li class="share">
+                  <span class="text">
+                    <span class="name truncate">{one.name}</span>
+                    <span class="sub truncate">{`From ${one.owner}`}</span>
+                  </span>
+                  {#if copy}<button class="btn" onclick={() => app.open(copy.id, 'share')}>Open</button>
+                  {:else}<button class="btn" onclick={() => (app.sharedOffer = one.id)}>Look inside</button>{/if}
+                  {#if !copy}<button class="btn icon quiet" aria-label={one.accepted ? 'Leave' : 'Decline'} title={one.accepted ? 'Leave' : 'Decline'} onclick={() => decline(one)}><X size={17} /></button>{/if}
+                </li>
+              {/each}
+            </ul>
+          </section>
+        {/if}
+
+        {#if app.shared?.owned.length}
+          <section>
+            <h2>Shared by you</h2>
+            <ul>
+              {#each app.shared.owned as one (one.id)}
+                {@const copy = copyOf(one.id)}
+                <li class="share">
+                  <span class="text">
+                    <span class="name truncate">{one.name}</span>
+                    <span class="sub truncate">{one.members.length === 1 ? 'With 1 player' : `With ${one.members.length} players`}</span>
+                  </span>
+                  {#if copy}<button class="btn" onclick={() => app.open(copy.id, 'share')}>Open</button>
+                  {:else}<button class="btn" onclick={() => (stopping = one)}>Stop sharing</button>{/if}
+                </li>
+              {/each}
+            </ul>
+          </section>
+        {/if}
+
         <section>
           <h2>Your account</h2>
           <label class="check"><input type="checkbox" checked={overview.showStatus} onchange={(event) => { const shown = event.currentTarget.checked; change(() => api.friendShowStatus(shown)); }} /> Show friends when I'm online</label>
@@ -317,10 +366,20 @@
 
 {#if confirming}
   <Modal title="Delete your account" width={420} onclose={() => (confirming = false)}>
-    <p class="muted">This removes your username, your friends and anything sent to you, straight away. It can't be undone. Your instances and your Minecraft account aren't affected.</p>
+    <p class="muted">This removes your username, your friends, anything sent to you and the instances you share, straight away. It can't be undone. Your instances and your Minecraft account aren't affected.</p>
     <div class="buttons">
       <button class="btn" onclick={() => (confirming = false)}>Cancel</button>
       <button class="btn primary" onclick={deleteAccount}>Delete account</button>
+    </div>
+  </Modal>
+{/if}
+
+{#if stopping}
+  <Modal title="Stop sharing {stopping.name}" width={430} onclose={() => (stopping = null)}>
+    <p class="muted">Nobody gets updates any more, and the uploaded files are deleted. Players keep the copy they have, and so do you.</p>
+    <div class="buttons">
+      <button class="btn" onclick={() => (stopping = null)}>Cancel</button>
+      <button class="btn primary" onclick={stop}>Stop sharing</button>
     </div>
   </Modal>
 {/if}

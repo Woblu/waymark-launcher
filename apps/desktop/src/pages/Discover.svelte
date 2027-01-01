@@ -7,14 +7,17 @@
 
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { Check, Download, Search } from '@lucide/svelte';
+  import { Ban, Check, Download, Search, X } from '@lucide/svelte';
   import Art from '../components/Art.svelte';
   import Pager from '../components/Pager.svelte';
   import OfflineLine from '../components/OfflineLine.svelte';
+  import SearchFilters from '../components/SearchFilters.svelte';
   import { api } from '../lib/api';
-  import type { ContentHit, LoaderKind, Sort } from '../lib/api';
+  import type { ContentHit, GameVersion, Sort } from '../lib/api';
   import { asSentence, explain } from '../lib/errors';
   import type { Explained } from '../lib/errors';
+  import { lastFilters, noFilters } from '../lib/filters';
+  import type { Filters } from '../lib/filters';
   import { count, loaderName, number, titleCase } from '../lib/format';
   import { app } from '../lib/state.svelte';
   import { tabKeys } from '../lib/tabs';
@@ -37,9 +40,8 @@
   ];
   /** For saying what needs an instance: `Mods install into an instance`. */
   const KIND_NAMES: Record<ContentKind, string> = { mod: 'Mods', modpack: 'Modpacks', shader: 'Shaders', resourcepack: 'Resource packs', datapack: 'Data packs' };
-  const LOADERS: LoaderKind[] = ['fabric', 'neoforge', 'forge', 'quilt'];
-  const GROUP_NAMES: Record<string, string> = { categories: 'Categories', features: 'Features', resolutions: 'Resolutions', 'performance impact': 'Performance impact' };
   const PAGE_SIZE = 24;
+  const HIDE_KEY = 'waymark.hideInstalled';
   const SEARCH_DELAY = 240;
   /** CurseForge refuses anything past its 10,000th result. */
   const CURSEFORGE_REACH = 10000;
@@ -52,11 +54,10 @@
   let preferred = untrack(() => target ?? app.target?.id ?? '');
   let instanceId = $state(untrack(() => preferred));
   let matchInstance = $state(true);
-  let minecraft = $state('');
-  let loader = $state<LoaderKind | ''>('');
-  let chosen = $state<string[]>([]);
+  let filters = $state.raw<Filters>(untrack(() => lastFilters.get(kind)) ?? noFilters());
+  let hideInstalled = $state(readHidden());
   let categories = $state<SearchCategory[]>([]);
-  let versions = $state<string[]>([]);
+  let versions = $state.raw<GameVersion[]>([]);
   let hits = $state<ContentHit[]>([]);
   let total = $state(0);
   let page = $state(1);
@@ -71,13 +72,46 @@
   const locked = $derived(kind !== 'modpack' && !!instance && matchInstance);
   const usesLoader = $derived(kind === 'mod' || kind === 'modpack');
   const packsOnly = $derived(source === 'ftb' || source === 'atlauncher' || source === 'technic');
-  const groups = $derived.by(() => {
-    const found = new Map<string, SearchCategory[]>();
-    for (const category of categories) found.set(category.group, [...(found.get(category.group) ?? []), category]);
-    return [...found];
+  /** Only Modrinth can leave things out or tell sides and licenses apart. */
+  const precise = $derived(source === 'modrinth');
+  const sides = $derived(kind === 'mod' || kind === 'modpack');
+  /** Each filter in use as a chip, with what taking it off leaves. */
+  const chips = $derived.by(() => {
+    const without = (list: string[], id: string) => list.filter((other) => other !== id);
+    const nameOf = (id: string) => titleCase(categories.find((category) => category.id === id)?.name ?? id);
+    const found: { id: string; label: string; out?: boolean; off: Partial<Filters> }[] = [];
+    if (!locked) {
+      for (const id of filters.versions) found.push({ id: `v-${id}`, label: id, off: { versions: without(filters.versions, id) } });
+      if (usesLoader) for (const id of filters.loaders) found.push({ id: `l-${id}`, label: loaderName(id), off: { loaders: filters.loaders.filter((other) => other !== id) } });
+    }
+    if (precise && sides && filters.side) found.push({ id: 'side', label: filters.side === 'client' ? 'Only your game' : 'Only the server', off: { side: '' } });
+    if (precise && filters.openSource) found.push({ id: 'open', label: 'Open source', off: { openSource: false } });
+    for (const id of filters.categories) found.push({ id: `c-${id}`, label: nameOf(id), off: { categories: without(filters.categories, id) } });
+    if (precise) for (const id of filters.excluded) found.push({ id: `x-${id}`, label: nameOf(id), out: true, off: { excluded: without(filters.excluded, id) } });
+    return found;
   });
-  const filtered = $derived(chosen.length > 0 || (!locked && (minecraft !== '' || loader !== '')));
+  /** Mod ids to leave out of a search, so the page fills up with ones that aren't installed. */
+  const hiding = $derived(hideInstalled && kind !== 'modpack' && !!instance);
+  const shownHits = $derived(hiding ? hits.filter((hit) => !app.isInstalled(hit, instanceId)) : hits);
   const pages = $derived(Math.ceil((source === 'curseforge' ? Math.min(total, CURSEFORGE_REACH) : total) / PAGE_SIZE));
+
+  function readHidden(): boolean {
+    try {
+      return localStorage.getItem(HIDE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  $effect(() => {
+    try {
+      localStorage.setItem(HIDE_KEY, hideInstalled ? '1' : '0');
+    } catch {
+      // It still applies until the app closes.
+    }
+  });
+
+  const installedIds = () => [...(app.installed.get(instanceId) ?? [])].filter((key) => key.startsWith(`${source}:`)).map((key) => key.slice(source.length + 1));
 
   let requestId = 0;
 
@@ -85,9 +119,18 @@
     const request = ++requestId;
     loading = true;
     try {
-      const version = locked ? instance!.minecraft : minecraft || undefined;
-      const modLoader = locked ? instance!.loader.kind : loader || undefined;
-      const found = await api.search(source, { text: text.trim(), kind, sort, categories: chosen, minecraft: version, loader: usesLoader ? modLoader : undefined, offset: (number - 1) * PAGE_SIZE, limit: PAGE_SIZE });
+      const query = {
+        text: text.trim(),
+        kind,
+        sort,
+        categories: filters.categories,
+        versions: locked ? [instance!.minecraft] : filters.versions,
+        loaders: !usesLoader ? [] : locked ? [instance!.loader.kind] : filters.loaders,
+        ...(precise && { excluded: filters.excluded, side: (sides && filters.side) || undefined, openSource: filters.openSource, hidden: hiding ? installedIds() : [] }),
+        offset: (number - 1) * PAGE_SIZE,
+        limit: PAGE_SIZE,
+      };
+      const found = await api.search(source, query);
       if (request !== requestId) return;
       hits = found.hits;
       total = found.total;
@@ -120,7 +163,7 @@
   onMount(async () => {
     hasCurseForge = await api.curseforgeAvailable();
     const manifest = await api.minecraftVersions().catch(() => null);
-    versions = manifest?.versions.filter((v) => v.kind === 'release').map((v) => v.id) ?? [];
+    versions = manifest?.versions ?? [];
   });
 
   $effect(() => {
@@ -130,9 +173,8 @@
     sort;
     instanceId;
     matchInstance;
-    minecraft;
-    loader;
-    chosen;
+    filters;
+    hideInstalled;
     const timer = setTimeout(() => untrack(() => run(1)), SEARCH_DELAY);
     return () => clearTimeout(timer);
   });
@@ -162,12 +204,20 @@
     if (instanceId) app.loadInstalled(instanceId);
   });
 
+  let listed = '';
+  $effect(() => {
+    lastFilters.set(untrack(() => kind), filters);
+  });
+
   // Category ids belong to one store and one kind of content. Old results go
   // straight away too, so Install can't be pressed on a row from the last tab.
   $effect(() => {
     if (packsOnly && kind !== 'modpack') source = 'modrinth';
     const list = `${source}:${kind}`;
-    chosen = [];
+    const now = listed;
+    listed = list;
+    // The first time through, what was chosen before is what should be here.
+    if (now) filters = now.split(':')[1] === kind ? { ...untrack(() => filters), categories: [], excluded: [] } : (lastFilters.get(kind) ?? noFilters());
     hits = [];
     total = 0;
     page = 1;
@@ -187,16 +237,6 @@
     );
     return () => (current = false);
   });
-
-  function toggleCategory(id: string, on: boolean) {
-    chosen = on ? [...chosen, id] : chosen.filter((other) => other !== id);
-  }
-
-  function clearFilters() {
-    chosen = [];
-    minecraft = '';
-    loader = '';
-  }
 
   async function install(hit: ContentHit) {
     installing = hit.id;
@@ -249,36 +289,10 @@
       {#if kind !== 'modpack' && instance}
         <label class="check"><input type="checkbox" bind:checked={matchInstance} /> Only for {instance.minecraft} {loaderName(instance.loader.kind)}</label>
       {/if}
-      {#if !locked}
-        <div class="choice">
-          <label for="minecraft" class="heading">Minecraft</label>
-          <select id="minecraft" class="field" bind:value={minecraft}>
-            <option value="">All versions</option>
-            {#each versions as version (version)}<option value={version}>{version}</option>{/each}
-          </select>
-        </div>
-        {#if usesLoader}
-          <div class="choice">
-            <label for="loader" class="heading">Loader</label>
-            <select id="loader" class="field" bind:value={loader}>
-              <option value="">All loaders</option>
-              {#each LOADERS as name (name)}<option value={name}>{loaderName(name)}</option>{/each}
-            </select>
-          </div>
-        {/if}
+      {#if kind !== 'modpack' && instance}
+        <label class="check"><input type="checkbox" bind:checked={hideInstalled} /> Hide installed</label>
       {/if}
-      {#each groups as [group, list] (group)}
-        <fieldset>
-          <legend class="heading">{GROUP_NAMES[group] ?? titleCase(group)}</legend>
-          {#each list as category (category.id)}
-            <label class="check">
-              <input type="checkbox" checked={chosen.includes(category.id)} onchange={(event) => toggleCategory(category.id, event.currentTarget.checked)} />
-              <span class="truncate">{titleCase(category.name)}</span>
-            </label>
-          {/each}
-        </fieldset>
-      {/each}
-      {#if filtered}<button class="clear" onclick={clearFilters}>Clear filters</button>{/if}
+      <SearchFilters bind:filters {versions} {categories} {usesLoader} {locked} {precise} {sides} />
     </section>
 
     <div class="results" class:loading bind:this={results}>
@@ -297,6 +311,14 @@
           <button class="btn" onclick={() => (app.dialog = 'new')}>New instance</button>
         </div>
       {/if}
+      {#if chips.length}
+        <div class="chips">
+          {#each chips as chip (chip.id)}
+            <button class="chip" class:out={chip.out} aria-label="Remove this filter" title="Remove this filter" onclick={() => (filters = { ...filters, ...chip.off })}>{#if chip.out}<Ban size={13} />{/if}<span>{chip.label}</span><X size={13} /></button>
+          {/each}
+          <button class="clear" onclick={() => (filters = noFilters())}>Clear filters</button>
+        </div>
+      {/if}
       {#if hits.length}
         <div class="found">
           <span class="faint tabular">{number(total)} results</span>
@@ -304,7 +326,7 @@
         </div>
       {/if}
       <ul>
-        {#each hits as hit (`${hit.source}:${hit.id}`)}
+        {#each shownHits as hit (`${hit.source}:${hit.id}`)}
           <li>
             <button class="open focus-inset" onclick={() => openPage(hit)}>
               <span class="banner">{#if hit.banner}<img src={hit.banner} alt="" loading="lazy" referrerpolicy="no-referrer" />{:else}<Art seed={hit.title} width={150} height={68} />{/if}</span>
@@ -322,6 +344,9 @@
               {:else if hit.kind === 'datapack'}
                 <button class="btn add" onclick={() => openPage(hit)}><Download size={15} /> Install</button>
               {:else}
+                {#if hit.kind === 'mod'}
+                  <button class="btn" disabled={!!app.gettingTry || app.startingTry || app.trying?.running} title="Play it in a new creative world first" onclick={() => app.tryMod(hit, instanceId)}>Try</button>
+                {/if}
                 <button class="btn add" disabled={installing !== null || (hit.kind !== 'modpack' && !instanceId)} title={hit.kind !== 'modpack' && !instanceId ? 'Make an instance first' : undefined} onclick={() => install(hit)}>
                   <Download size={15} /> {installing === hit.id ? 'Installing' : 'Install'}
                 </button>
@@ -338,7 +363,7 @@
           {#if !problem.complete && problem.sentence}<p class="faint small selectable mono">{problem.technical}</p>{/if}
           <button class="btn" onclick={() => run(page)}>Try again</button>
         </div>
-      {:else if !loading && !hits.length && !problem}
+      {:else if !loading && !shownHits.length && !problem}
         <p class="none muted">Nothing found.</p>
       {/if}
       {#if hits.length}
@@ -361,13 +386,14 @@
   .body { flex: 1; min-height: 0; display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 20px; padding-left: var(--gutter); }
   .body.plain { grid-template-columns: minmax(0, 1fr); }
   .side { min-height: 0; overflow-y: auto; padding: 0 6px var(--gutter) 0; }
-  .heading { display: block; margin-bottom: 6px; color: var(--text); font-weight: 600; }
-  .choice { margin-bottom: 14px; }
-  fieldset { min-width: 0; margin: 0 0 14px; padding: 0; border: 0; }
-  legend { padding: 0; }
   .check { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 4px 0; color: var(--text-2); cursor: pointer; }
   .check:hover { color: var(--text); }
-  .side > .check { margin-bottom: 12px; }
+  .side > .check { margin-bottom: 8px; }
+  .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; background: var(--control); clip-path: var(--stepped); color: var(--text); font-weight: 550; }
+  .chip:hover { background: var(--control-hover); }
+  .chip.out span { color: var(--text-2); text-decoration: line-through; }
+  .chips .clear { margin-left: 6px; }
   .clear { color: var(--text-2); text-decoration: underline; text-underline-offset: 2px; }
   .clear:hover { color: var(--text); }
 
@@ -419,8 +445,8 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
   }
-  .foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 58px; padding: 10px 12px 12px; }
-  .downloads { font-size: var(--text-xs); }
+  .foot { display: flex; align-items: center; gap: 8px; min-height: 58px; padding: 10px 12px 12px; }
+  .downloads { margin-right: auto; font-size: var(--text-xs); }
   .installed { display: inline-flex; align-items: center; gap: 5px; height: 36px; color: var(--good); font-weight: 600; }
   .none { padding: 20px 0; }
   .message { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 20px 0; }

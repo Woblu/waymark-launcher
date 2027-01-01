@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { api } from '../lib/api';
-  import type { Settings, SharedOption, SharedSettings } from '../lib/api';
+  import type { OptionNames, Settings, SharedSet, SharedSettings } from '../lib/api';
+  import { GAME_LANGUAGE } from '../lib/game-options';
+  import { currentLanguage } from '../lib/i18n';
   import { app } from '../lib/state.svelte';
+  import GameOptions from './GameOptions.svelte';
   import Modal from './Modal.svelte';
 
   let { settings = $bindable(), onsave, onclose }: { settings: Settings; onsave: () => Promise<void>; onclose: () => void } = $props();
 
   let shared = $state<SharedSettings | null>(null);
   let problem = $state('');
-  let text = $state('');
   let fromId = $state('');
   let copying = $state(false);
 
@@ -21,16 +23,42 @@
     }
   });
 
-  const isShared = (option: SharedOption) => settings.sharedChoices?.[option.key] ?? option.shared;
-  const matches = (option: SharedOption) => {
-    const words = text.trim().toLowerCase();
-    return !words || option.key.toLowerCase().includes(words) || option.value.toLowerCase().includes(words);
-  };
-  /** Keybinds first, since they're what most people want to carry over. */
-  const groups = (options: SharedOption[]) => [
-    { label: 'Controls', items: options.filter((option) => option.key.startsWith('key_') && matches(option)) },
-    { label: 'Everything else', items: options.filter((option) => !option.key.startsWith('key_') && matches(option)) },
-  ];
+  /** The game's words for each set, once they've been read. */
+  let names = $state<Record<string, OptionNames>>({});
+  $effect(() => {
+    for (const { family } of shared?.sets ?? []) {
+      if (untrack(() => names[family])) continue;
+      names[family] = { words: {}, languages: [] };
+      api.optionNames(null, family, GAME_LANGUAGE[currentLanguage()] ?? 'en_us').then(
+        (found) => (names[family] = found),
+        () => {},
+      );
+    }
+  });
+
+  let waiting: { family: SharedSet['family']; key: string; value: string }[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function set(from: SharedSet, key: string, value: string) {
+    for (const option of from.options) if (option.key === key) option.value = value;
+    waiting = [...waiting.filter((each) => each.family !== from.family || each.key !== key), { family: from.family, key, value }];
+    clearTimeout(timer);
+    timer = setTimeout(send, 300);
+  }
+
+  async function send() {
+    clearTimeout(timer);
+    const changes = waiting;
+    waiting = [];
+    try {
+      for (const family of new Set(changes.map((each) => each.family))) {
+        await api.setSharedOptions(family, Object.fromEntries(changes.filter((each) => each.family === family).map(({ key, value }) => [key, value])));
+      }
+    } catch (error) {
+      app.fail(error, 'Could not save');
+    }
+  }
+  onDestroy(send);
 
   /** Starts the shared settings over from one instance's. */
   async function copyFrom(event: SubmitEvent) {
@@ -48,14 +76,15 @@
     copying = false;
   }
 
-  async function choose(option: SharedOption, on: boolean) {
-    settings.sharedChoices = { ...settings.sharedChoices, [option.key]: on };
+  async function choose(key: string, on: boolean) {
+    for (const each of shared?.sets ?? []) for (const option of each.options) if (option.key === key) option.shared = on;
+    settings.sharedChoices = { ...settings.sharedChoices, [key]: on };
     await onsave();
   }
 </script>
 
-<Modal title="Shared game settings" width={640} {onclose}>
-  <p class="muted intro">Ticked settings are the same in every instance.</p>
+<Modal title="Shared game settings" width={720} {onclose}>
+  <p class="muted intro">Ticked settings are the same in every instance. Changing one here changes it everywhere.</p>
   <form class="from" onsubmit={copyFrom}>
     <label for="shared-from">Copy from</label>
     <select id="shared-from" class="field" bind:value={fromId}>
@@ -64,7 +93,6 @@
     </select>
     <button class="btn" disabled={!fromId || copying}>Use for all</button>
   </form>
-  <input class="field" placeholder="Search settings" aria-label="Search settings" bind:value={text} />
 
   <div class="sets">
     {#if !shared}
@@ -72,22 +100,17 @@
     {:else if !shared.sets.length}
       <p class="faint empty">Nothing is shared yet.</p>
     {:else}
-      {#each shared.sets as set (set.family)}
-        <h3>{set.label}</h3>
-        {#if set.from}<p class="faint small">{`Started from ${set.from}`}</p>{/if}
-        {#each groups(set.options) as group (group.label)}
-          {#if group.items.length}
-            <h4 class="muted small">{group.label}</h4>
-            <ul>
-              {#each group.items as option (option.key)}
-                <li>
-                  <label class="check"><input type="checkbox" checked={isShared(option)} onchange={(event) => choose(option, event.currentTarget.checked)} /><span class="mono key">{option.key}</span></label>
-                  <span class="mono faint value truncate" title={option.value}>{option.value}</span>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        {/each}
+      {#each shared.sets as shownSet (shownSet.family)}
+        <h3>{shownSet.label}</h3>
+        {#if shownSet.from}<p class="faint small from-name">{`Started from ${shownSet.from}`}</p>{/if}
+        <GameOptions
+          options={shownSet.options}
+          legacy={shownSet.family === 'legacy'}
+          words={names[shownSet.family]?.words ?? {}}
+          languages={names[shownSet.family]?.languages ?? []}
+          onset={(key, value) => set(shownSet, key, value)}
+          onshare={choose}
+        />
       {/each}
     {/if}
   </div>
@@ -101,14 +124,9 @@
   .intro { margin: 0 0 10px; }
   .from { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
   .from select { flex: 1; min-width: 0; }
-  .sets { max-height: 440px; margin-top: 10px; overflow-y: auto; border-top: 1px solid var(--line); }
+  .sets { height: 460px; margin: 10px -4px 0; padding: 0 4px; overflow-y: auto; border-top: 1px solid var(--line); }
   .empty { padding: 14px 0; }
   h3 { margin: 14px 0 2px; font-size: var(--text-m); }
-  h4 { margin: 12px 0 4px; font-weight: 500; }
-  ul { border-top: 1px solid var(--line); }
-  li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 220px); gap: 12px; align-items: center; min-height: 36px; border-bottom: 1px solid var(--line); }
-  .check { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text); }
-  .key { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .value { text-align: right; }
+  .from-name { margin-bottom: 10px; }
   .actions { display: flex; justify-content: flex-end; padding-top: 12px; }
 </style>

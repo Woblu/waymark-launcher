@@ -522,7 +522,7 @@ impl Core {
     pub fn recent_worlds(&self) -> Result<Vec<RecentWorld>> {
         let mut recent = Vec::new();
         for instance in self.instances()? {
-            if !supports_quick_play(&instance.minecraft) {
+            if instance.trying.is_some() || !supports_quick_play(&instance.minecraft) {
                 continue;
             }
             for world in self

@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow = "1"
 base64 = "0.22"
 blake3 = "1.8"
 directories = "6"
@@ -18,6 +19,7 @@ hex = "0.4"
 hickory-resolver = "0.26"
 keyring = "4.2"
 md-5 = "0.11"
+modrinth-sandbox = { path = "../modrinth-sandbox" }
 reqwest = { version = "0.13", features = ["form", "json", "multipart", "query", "stream"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

@@ -4,6 +4,7 @@
   import type { LibraryEntry, ShareCode } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import type { InstanceDialog } from '../lib/state.svelte';
+  import LandscapeDialog from './LandscapeDialog.svelte';
   import Modal from './Modal.svelte';
 
   let { dialog }: { dialog: InstanceDialog } = $props();
@@ -44,6 +45,11 @@
   }
 
   const close = () => (app.instanceDialog = null);
+
+  function shareWithFriends() {
+    close();
+    app.open(dialog.id, 'share');
+  }
 
   async function copy(event: SubmitEvent) {
     event.preventDefault();
@@ -149,8 +155,17 @@
       </div>
     </form>
   </Modal>
+{:else if entry && dialog.kind === 'landscape'}
+  <LandscapeDialog {entry} onclose={close} />
 {:else if entry && dialog.kind === 'share'}
   <Modal title="Share {entry.name}" width={520} onclose={close}>
+    {#if app.friendsAvailable}
+      <div class="first">
+        <h3>And keep it up to date</h3>
+        <p class="muted">Invite friends to this instance, custom mods and all, and send them an update whenever you change something.</p>
+        <div class="send"><button class="btn primary" onclick={shareWithFriends}>Share with friends</button></div>
+      </div>
+    {/if}
     <form onsubmit={exportPack}>
       <h3>With a file</h3>
       <p class="muted">Has your mods, your settings and any files that aren't on a store. Your worlds stay out of it. Your friend opens it under Import when adding an instance.</p>
@@ -222,6 +237,7 @@
   .buttons { display: flex; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
   h3 { margin-bottom: 4px; font-size: var(--text-m); font-weight: 600; }
   section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .first { margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
   .send { display: flex; justify-content: flex-end; margin-top: 10px; }
   .code { height: auto; margin-top: 10px; padding: 6px 9px; resize: none; word-break: break-all; }
 </style>

@@ -18,7 +18,7 @@
 </script>
 
 <!-- News is read out when there's a pause, and an error straight away. -->
-<div class="stack" aria-live="polite" aria-relevant="additions">
+<div class="stack" class:above={!!app.gettingTry || !!app.trying} aria-live="polite" aria-relevant="additions">
   {#each app.toasts as toast (toast.id)}
     <div class="toast" class:bad={toast.tone === 'bad'} role={toast.tone === 'bad' ? 'alert' : 'status'}>
       <div class="text">
@@ -53,6 +53,7 @@
     gap: 8px;
     width: 340px;
   }
+  .above { bottom: calc(var(--playbar) + var(--trybar) + 14px); }
   .toast {
     display: flex;
     gap: 12px;

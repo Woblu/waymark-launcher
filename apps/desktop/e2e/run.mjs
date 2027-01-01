@@ -8,7 +8,7 @@
 // Set E2E_SHOTS to a folder to save screenshots along the way. Set E2E_NO_GAME
 // to leave out everything that starts the game, which needs a signed-in account.
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -212,6 +212,13 @@ await sleep(1500);
 await run(HELPERS);
 
 const ID = 'e2e-fabric';
+
+/** Picks something from an instance's More actions menu. */
+const fromMenu = async (label) => {
+  await run(`document.querySelector('[aria-label="More actions"]').click()`);
+  await waitFor('the menu', `!!document.querySelector('[role="menu"]')`);
+  await run(`[...document.querySelectorAll('[role="menu"] button')].find((b) => b.innerText.trim() === ${text(label)}).click()`);
+};
 
 await step('opens on the empty library', async () => {
   await waitFor('the empty state', hasText('No instances yet'));
@@ -505,7 +512,7 @@ await step('filters Discover and shows what is already installed', async () => {
   const before = await run(`document.querySelector('.results li .title')?.innerText`);
   await setValue('#sort', 'newest');
   await waitFor('the order to change', `document.querySelector('.results li .title')?.innerText !== ${text(before)}`, 20000);
-  await run(`document.querySelector('.side fieldset input').click()`);
+  await run(`document.querySelector('.side .category input').click()`);
   await waitFor('Clear filters', hasText('Clear filters'));
   await sleep(700);
   await shot('21-discover-filters');
@@ -970,8 +977,7 @@ await step('changes theme, shows screenshots and browses Feed The Beast', async 
 });
 
 await step('shares an instance with a code', async () => {
-  await run(`document.querySelector('[aria-label="More actions"]').click()`);
-  await click('Share');
+  await fromMenu('Share');
   await waitFor('the code', `document.querySelector('[aria-label="Share code"]')?.value.startsWith('waymark1.')`, 10000);
   await shot('35-share-code');
   const code = await run(`document.querySelector('[aria-label="Share code"]').value`);
@@ -1047,7 +1053,7 @@ await step('groups and tags mods', async () => {
 });
 
 await step('shares a folder between instances', async () => {
-  await instanceSettings('game');
+  await instanceSettings('sharing');
   await waitFor('the form', hasText('Shared folders'));
   await run(`[...document.querySelectorAll('label')].find((l) => l.innerText.trim() === 'Resource packs').querySelector('input').click()`);
   await sleep(600);
@@ -1333,11 +1339,12 @@ await step('shares game settings between instances', async () => {
   await waitFor('where the shared set started', hasText('Started from'), 20000);
   expect(readFileSync(join(HOME, 'settings.toml'), 'utf8').includes('shareSettings = true'), 'sharing did not save');
   await click('Choose settings');
-  await waitFor('the shared options', `document.querySelectorAll('.sets li').length > 3`, 20000);
+  await waitFor('the shared options', `document.querySelectorAll('.sets .option').length > 0`, 20000);
   await shot('39-shared-settings');
-  const fov = `[...document.querySelectorAll('.sets li')].find((li) => li.querySelector('.key')?.innerText === 'fov')`;
+  await setValue('.sets .search', 'fov');
+  const fov = `document.querySelector('.sets #option-fov')?.closest('.option').querySelector('[aria-label="Share this setting"]')`;
   await waitFor('the field of view', `!!${fov}`);
-  await run(`${fov}.querySelector('input').click()`);
+  await run(`${fov}.click()`);
   await sleep(400);
   expect(/fov = false/.test(readFileSync(join(HOME, 'settings.toml'), 'utf8')), 'keeping fov apart did not save');
   await click('Done');
@@ -1360,7 +1367,7 @@ await step('shares game settings between instances', async () => {
   }
 
   await openInstance('E2E Renamed');
-  await instanceSettings('game');
+  await instanceSettings('sharing');
   const keep = `[...document.querySelectorAll('label')].find((l) => l.innerText.includes("Keep this instance's own game settings"))?.querySelector('input')`;
   await waitFor('the keep-its-own switch', `!!${keep}`);
   await run(`${keep}.click()`);
@@ -1377,6 +1384,91 @@ await step('shares game settings between instances', async () => {
   await run(`${sharing}.click()`);
   await sleep(400);
   expect(readFileSync(join(HOME, 'settings.toml'), 'utf8').includes('shareSettings = false'), 'turning sharing off did not save');
+});
+
+await step('repairs a damaged mod', async () => {
+  const jar = modFiles(ID).find((file) => file.endsWith('.jar'));
+  expect(jar, 'there is no mod to damage');
+  const path = join(modsDir(ID), jar);
+  const good = readFileSync(path);
+  // The file is shared with the store, which is damaged too when a disk goes bad.
+  chmodSync(path, 0o666);
+  writeFileSync(path, 'damaged');
+  await openInstance('E2E Renamed');
+  await fromMenu('Repair');
+  await waitFor('the repair to finish', `e2e.toasts.some((t) => t.includes('Repaired E2E Renamed'))`, 300000);
+  expect(readFileSync(path).equals(good), 'the mod is still damaged');
+});
+
+await step('draws the landscape of an instance', async () => {
+  await openInstance('E2E Renamed');
+  await fromMenu('Landscape');
+  const colors = `(() => { const c = document.querySelector('[role="dialog"] canvas'); if (!c) return 0; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const seen = new Set(); for (let i = 0; i < d.length; i += 4000) seen.add(d[i] << 16 | d[i + 1] << 8 | d[i + 2]); return seen.size; })()`;
+  await waitFor('the picture', `${colors} > 10`);
+  await shot('40-landscape');
+  await run(`document.querySelector('[role="dialog"] [aria-label="Close"]').click()`);
+});
+
+await step('walks through the time machine', async () => {
+  await nav('Library');
+  await click('Time machine');
+  await waitFor('the years', `document.querySelectorAll('[aria-label="Years"] button').length > 15`, 20000);
+  const heading = `document.querySelector('.view h1')?.innerText`;
+  const year = (n) => run(`[...document.querySelectorAll('[aria-label="Years"] button')].find((b) => b.innerText.trim() === '${n}').click()`);
+  await year(2011);
+  await waitFor('everything from 2011', hasText('Everything from 2011'));
+  const old = await run(heading);
+  await year(2020);
+  await waitFor('everything from 2020', hasText('Everything from 2020'));
+  expect(old !== (await run(heading)), 'every year shows the same version');
+  await shot('41-time-machine');
+});
+
+await step('leaves a category out of a search', async () => {
+  await nav('Discover');
+  await click('Mods');
+  const out = `[...document.querySelectorAll('.side [aria-label^="Leave out"]')]`;
+  await waitFor('the categories', `${out}.length > 3`, 20000);
+  const before = await run(`document.querySelector('.results')?.innerText`);
+  await run(`${out}.find((b) => b.getAttribute('aria-label') === 'Leave out Library').click()`);
+  await waitFor('it to be left out', `document.querySelectorAll('.side [aria-label^="Leave out"][aria-pressed="true"]').length === 1`);
+  await waitFor('other results', `document.querySelectorAll('.results li').length > 3 && document.querySelector('.results').innerText !== ${text(before)}`, 20000);
+  await click('Clear filters');
+});
+
+await step('saves sandbox choices for one instance', async () => {
+  const saved = () => readFileSync(join(HOME, 'instances', ID, 'instance.toml'), 'utf8');
+  await openInstance('E2E Renamed');
+  await instanceSettings('sandbox');
+  const usual = `[...document.querySelectorAll('label')].find((l) => l.innerText.includes('Use the default from Settings'))?.querySelector('input')`;
+  await waitFor('the default switch', `!!${usual}`);
+  await run(`${usual}.click()`);
+  await waitFor('its own choices', `!!document.querySelector('#sandbox-mode')`);
+  await setValue('#sandbox-mode', 'unknown');
+  await click('Save');
+  await sleep(500);
+  expect(/mode = "unknown"/.test(saved()), 'the choice did not save');
+  await run(`${usual}.click()`);
+  await click('Save');
+  await sleep(500);
+  expect(!/mode = "unknown"/.test(saved()), 'going back to the default did not save');
+});
+
+await step('asks for an account before sharing an instance', async () => {
+  await openInstance('E2E Renamed');
+  if (!(await run(`[...document.querySelectorAll('.tabs button')].some((b) => b.innerText === 'Share')`))) return;
+  await tab('Share');
+  await waitFor('the way in', hasText('Sign in to share'));
+  await click('Go to Friends');
+  await waitFor('the sign-in form', `!!document.querySelector('#friend-name')`);
+  // A code for a shared instance needs the account too, and says so.
+  await nav('Library');
+  await click('New instance');
+  await run(`document.querySelector('#add-import').click()`);
+  await waitFor('the code field', `!!document.querySelector('[aria-label="Share code"]')`);
+  await setValue('[aria-label="Share code"]', 'ABCD-EFGH-JKLM');
+  await click('Use code');
+  await waitFor('the reason', `e2e.toasts.some((t) => t.includes('Sign in to use that code'))`);
 });
 
 await step('browses the server list, saves a server and gets an instance ready to join it', async () => {

@@ -14,7 +14,9 @@ use crate::Core;
 use crate::error::{Error, Result};
 use crate::event::Task;
 use crate::instance::Instance;
-use crate::mojang::{Features, RESOURCES_URL, VERSION_MANIFEST_URL, VersionManifest, VersionMeta};
+use crate::mojang::{
+    AssetIndexRef, Features, RESOURCES_URL, VERSION_MANIFEST_URL, VersionManifest, VersionMeta,
+};
 use crate::net::{Expected, Fetch};
 use crate::old_versions::{self, GameVersion};
 
@@ -33,8 +35,28 @@ pub struct Prepared {
     pub resources: Option<PathBuf>,
 }
 
+/// What it takes to have a version ready.
+pub(crate) struct VersionPlan {
+    client_jar: PathBuf,
+    pub(crate) fetches: Vec<Fetch>,
+    jar_mods: Vec<PathBuf>,
+    /// Each with the paths to leave out when unpacking.
+    native_jars: Vec<(PathBuf, Vec<String>)>,
+    log_config: Option<PathBuf>,
+    pub(crate) game_assets: PathBuf,
+    pub(crate) legacy_assets: Option<AssetIndex>,
+    resources: Option<PathBuf>,
+}
+
+/// The Java a version runs on.
+pub(crate) fn java_for(meta: &VersionMeta) -> &str {
+    meta.java_version
+        .as_ref()
+        .map_or(DEFAULT_JAVA, |java| java.component.as_str())
+}
+
 #[derive(Debug, Deserialize, Serialize)]
-struct AssetIndex {
+pub(crate) struct AssetIndex {
     #[serde(default)]
     objects: BTreeMap<String, AssetObject>,
     #[serde(default, rename = "virtual")]
@@ -109,13 +131,13 @@ impl Core {
         Ok((merged, base))
     }
 
-    pub async fn prepare_version(&self, id: &str, task: &Task) -> Result<Prepared> {
-        task.progress(0, 1, "Reading version");
-        let (meta, base) = self.resolve_version(id).await?;
+    /// Every file a version needs, and what to do with them once they're here. Only
+    /// the list of assets is fetched for this.
+    pub(crate) async fn plan_version(&self, meta: &VersionMeta, base: &str) -> Result<VersionPlan> {
         let features = Features::default();
         let mut fetches = Vec::new();
 
-        let client_jar = self.paths.version_jar(&base);
+        let client_jar = self.paths.version_jar(base);
         if let Some(client) = meta.downloads.as_ref().and_then(|d| d.get("client")) {
             fetches.push(Fetch {
                 url: client.url.clone(),
@@ -172,20 +194,9 @@ impl Core {
         let mut legacy_assets = None;
         let mut resources = None;
         if let Some(reference) = &meta.asset_index {
-            let dest = self
-                .paths
-                .assets()
-                .join("indexes")
-                .join(format!("{}.json", reference.id));
-            self.net
-                .fetch(&Fetch {
-                    url: reference.url.clone(),
-                    dest: dest.clone(),
-                    hash: Expected::Sha1(reference.sha1.clone()),
-                    size: Some(reference.size),
-                })
-                .await?;
-            let index: AssetIndex = serde_json::from_slice(&tokio::fs::read(&dest).await?)?;
+            let file = self.index_file(reference);
+            self.net.fetch(&file).await?;
+            let index: AssetIndex = serde_json::from_slice(&tokio::fs::read(&file.dest).await?)?;
             for object in index.objects.values() {
                 let prefix = &object.hash[..2];
                 fetches.push(Fetch {
@@ -207,10 +218,46 @@ impl Core {
             }
         }
 
+        Ok(VersionPlan {
+            client_jar,
+            fetches,
+            jar_mods,
+            native_jars,
+            log_config,
+            game_assets,
+            legacy_assets,
+            resources,
+        })
+    }
+
+    pub(crate) fn index_file(&self, reference: &AssetIndexRef) -> Fetch {
+        Fetch {
+            url: reference.url.clone(),
+            dest: self
+                .paths
+                .assets()
+                .join("indexes")
+                .join(format!("{}.json", reference.id)),
+            hash: Expected::Sha1(reference.sha1.clone()),
+            size: Some(reference.size),
+        }
+    }
+
+    pub async fn prepare_version(&self, id: &str, task: &Task) -> Result<Prepared> {
+        task.progress(0, 1, "Reading version");
+        let (meta, base) = self.resolve_version(id).await?;
+        let VersionPlan {
+            client_jar,
+            fetches,
+            jar_mods,
+            native_jars,
+            log_config,
+            game_assets,
+            legacy_assets,
+            resources,
+        } = self.plan_version(&meta, &base).await?;
         self.net
-            .fetch_all(fetches, |done, total| {
-                task.progress(done, total, "Downloading Minecraft")
-            })
+            .fetch_all(fetches, task, "Downloading Minecraft")
             .await?;
 
         if let Some(index) = legacy_assets {
@@ -234,11 +281,7 @@ impl Core {
             self.patched_client_jar(id, client_jar, jar_mods).await?
         };
 
-        let component = meta
-            .java_version
-            .as_ref()
-            .map_or(DEFAULT_JAVA, |j| j.component.as_str());
-        let java = self.ensure_java(component, task).await?;
+        let java = self.ensure_java(java_for(&meta), task).await?;
 
         Ok(Prepared {
             meta,

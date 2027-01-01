@@ -216,11 +216,8 @@ pub fn newest(pack: &Pack) -> Option<&PackVersion> {
 fn fits(pack: &Pack, query: &SearchQuery) -> bool {
     pack.versions.iter().any(|version| {
         game_of(&version.targets).is_some_and(|(minecraft, loader)| {
-            query
-                .minecraft
-                .as_ref()
-                .is_none_or(|wanted| *wanted == minecraft)
-                && query.loader.is_none_or(|wanted| wanted == loader.kind)
+            query.wants_version(&minecraft)
+                && (query.loaders.is_empty() || query.loaders.contains(&loader.kind))
         })
     })
 }

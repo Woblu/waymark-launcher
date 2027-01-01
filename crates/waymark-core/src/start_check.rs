@@ -240,6 +240,10 @@ mod hidden {
         /// Checks the newest waymark, which is the update, against the one before it.
         pub async fn check_start_with(&self, id: &str, session: Session) -> Result<StartCheck> {
             let instance = self.instance(id)?;
+            // The check would start these mods outside it.
+            if self.sandbox_for(&instance)?.is_some() {
+                return Ok(StartCheck::Skipped);
+            }
             let trail = self.trail(id);
             let marks = trail.list()?;
             let [.., before, update] = marks.as_slice() else {

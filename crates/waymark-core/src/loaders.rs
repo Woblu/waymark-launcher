@@ -508,9 +508,7 @@ impl Core {
             })
             .collect();
         self.net
-            .fetch_all(fetches, |done, total| {
-                task.progress(done, total, "Downloading Forge's libraries")
-            })
+            .fetch_all(fetches, task, "Downloading Forge's libraries")
             .await?;
         let folder = self.paths.game(&instance.id).join("lib");
         tokio::fs::create_dir_all(&folder).await?;
@@ -879,6 +877,10 @@ impl Core {
             Some(sha1) => Expected::Sha1(sha1),
             None => Expected::Nothing,
         };
+        // It has no known size, so a damaged one would otherwise be used as it is.
+        if installer.is_file() && !crate::net::matching(&installer, &hash).await {
+            crate::content::remove_if_there(&installer)?;
+        }
         self.net
             .fetch(&Fetch {
                 url: url.to_string(),
@@ -906,6 +908,26 @@ impl Core {
         let text = response.text().await.ok()?;
         let sha1 = text.split_whitespace().next()?.to_ascii_lowercase();
         (sha1.len() == 40 && sha1.bytes().all(|b| b.is_ascii_hexdigit())).then_some(sha1)
+    }
+
+    /// Runs a loader's installer once more. It checks everything it made before,
+    /// which nothing else can, and makes what's wrong again.
+    pub(crate) async fn redo_installer(&self, instance: &Instance, task: &Task) -> Result<()> {
+        let kind = instance.loader.kind;
+        let build = instance.loader.version.as_deref();
+        let (LoaderKind::Forge | LoaderKind::NeoForge | LoaderKind::Cleanroom, Some(build)) =
+            (kind, build)
+        else {
+            return Ok(());
+        };
+        let installers = self.paths.cache().join("installers");
+        tokio::fs::create_dir_all(&installers).await?;
+        let note = installers.join(format!("{}.unfinished", instance.version_id));
+        tokio::fs::write(&note, b"").await?;
+        self.install_loader(kind, &instance.minecraft, build, task)
+            .await?;
+        // Old Forge has no installer to run, so nothing took the note away.
+        crate::content::remove_if_there(&note)
     }
 
     async fn run_installer(&self, url: &str, minecraft: &str, task: &Task) -> Result<String> {
