@@ -903,6 +903,9 @@ mod tests {
         assert!(checked(index(vec![good.clone()])).is_ok());
         let bad = [
             file("../a.jar", "a", "1", Source::Manual),
+            file("/a.jar", "a", "1", Source::Manual),
+            // Only Windows has drives. Elsewhere this is a folder inside the instance.
+            #[cfg(windows)]
             file("C:/a.jar", "a", "1", Source::Manual),
             file("mods/a.jar", "a", "1", modrinth("../../user")),
         ];
