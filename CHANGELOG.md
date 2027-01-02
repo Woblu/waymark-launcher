@@ -2,7 +2,7 @@
 
 Every release of Waymark Launcher, newest first. Versions with a hyphen, like 0.5.0-beta.1, are betas that only reach players who turned on beta versions.
 
-## Unreleased
+## 0.7.0 (1 January 2027)
 
 ### Added
 - Share an instance with friends and keep it up to date. The Share tab invites friends by name, or anyone with a code. They get the same mods and settings, including mods that aren't on a store. When you change something, look over the changes and send an update.
